@@ -2,7 +2,7 @@
 
 [![Platform](https://img.shields.io/badge/Platform-iOS%2015.0%2B-blue.svg)](https://www.apple.com/ios/)
 [![WeChat](https://img.shields.io/badge/WeChat-%E6%9C%80%E6%96%B0%E7%89%88%E5%B7%B2%E9%80%82%E9%85%8D-07C160.svg)](https://weixin.qq.com/)
-[![Version](https://img.shields.io/badge/Version-v1.3-brightgreen.svg)](./src/BHPluginConfig.h)
+[![Version](https://img.shields.io/badge/Version-v1.3.1-brightgreen.svg)](./src/BHPluginConfig.h)
 [![License](https://img.shields.io/badge/License-MIT-orange.svg)](./LICENSE)
 
 **伯虎助手 (BHWeChatPlugin)** 是一款专为 iOS 最新版微信（**已完美适配最新版微信**）打造的轻量、纯净增强插件，支持 **自签 IPA 注入**（轻松签 ESign、全能签 GBox、Sideloadly、牛蛙助手等）以及 **TrollFools / 巨魔免越狱注入**。
@@ -15,9 +15,17 @@
 
 由于老猫的微信助手已经停止更新（在最新版微信底层架构升级移除 +[MMServiceCenter defaultCenter] 后出现无法读取联系人列表、闪退及隐藏失效等问题），且原版微信助手体积庞大、功能过于臃肿，因此本项目对其进行了彻底精简与重构：
 
-- **去繁就简**：剔除所有冗余、高耗电与不稳定模块，只保留日常真正需要的高频核心功能，编译后动态库体积仅约 **370 KB**。
-- **完美适配最新版微信**：针对新版微信全新的 MMContext 服务发现机制、MainSessionMgr 会话重建管线、ContactsDataLogic 脏标记刷新机制以及 WCFacade 朋友圈过滤接口进行了底层原生级适配。
+- **去繁就简**：剔除所有冗余、高耗电与不稳定模块，只保留日常真正需要的高频核心功能，编译后动态库体积仅约 **390 KB**。
+- **完美适配最新版微信**：针对新版微信全新的 MMContext 服务发现机制、MainSessionMgr 会话重建管线、ContactsDataLogic 脏标记刷新机制、FTS 全局搜索索引以及 WCFacade 朋友圈过滤接口进行了底层原生级适配。
 - **现代化原生 UI**：采用 iOS InsetGrouped 圆角分组卡片、状态总览头部卡片与彩色 SF Symbols 图标徽章，所有功能初始默认关闭，按需开启。
+
+---
+
+## 📸 界面预览
+
+| 微信设置入口 | 伯虎助手主页 (1) | 伯虎助手主页 (2) | 密友功能设置 (1) | 密友功能设置 (2) |
+| :---: | :---: | :---: | :---: | :---: |
+| ![微信设置入口](./screenshots/01_entry.jpeg) | ![伯虎助手主页1](./screenshots/02_home_top.jpeg) | ![伯虎助手主页2](./screenshots/03_home_bottom.jpeg) | ![密友功能设置1](./screenshots/04_miyou_top.jpeg) | ![密友功能设置2](./screenshots/05_miyou_bottom.jpeg) |
 
 ---
 
@@ -25,10 +33,11 @@
 
 伯虎助手将原版最受好评的 **「密友（隐私会话盒子）」** 功能进行了 1:1 深度还原与增强，在最新版微信上稳定流畅运行：
 
-1. **全场景彻底隐身（首页 + 通讯录 + 朋友圈）**
+1. **全场景彻底隐身（首页 + 通讯录 + 朋友圈 + 全局搜索）**
    - **首页聊天列表隐身**：基于新版微信的 MainSessionMgr 数据源级过滤与单元格双重防护，锁定状态下密友与密群在首页聊天列表中完全隐形，不留空白行。
    - **通讯录联系人列表隐身**：挂载 CContactMgr 与 ContactsDataLogic，锁定状态下密友从通讯录列表、字母索引及底部联系人总数中彻底隐藏。
    - **朋友圈动态隐身**：基于 -[WCFacade filterTimelineItem:] 原生过滤接口，锁定状态下自动隐藏密友发布的朋友圈动态，进入朋友圈不闪退、不卡顿。
+   - **全局搜索彻底隐身**：挂载 FTSContactDataProvider、FTSContactSearchTask、FTSTopHitMgr 与 FTSMsgSearchTask，锁定状态下通过搜索框搜索密友名字、备注、微信号、群名称或聊天记录均完全隐身，无法被搜出。
 
 2. **双入口无痕密码解锁（搜索框 + 添加朋友框）**
    - **微信首页搜索框解锁**：在微信首页顶部搜索框输入您设定的解锁密码（默认 123），无需按回车即可自动匹配解锁、清空输入并无痕返回首页，密友聊天立即原位恢复显示。
@@ -58,14 +67,35 @@
 
 - **消息防撤回 + 不提示撤回内容开关**：
   - **默认显示撤回内容**：当好友或群成员撤回消息时，拦截撤回动作并在聊天中插入系统灰条，直接展示被撤回的具体文字内容（例如：[20:15:30] 已拦截 "张三" 撤回的消息：今晚八点开会；媒体消息提示 [图片]、[语音]、[视频] 等并保留原消息）。
-  - **不提示撤回内容开关**：复刻 3.8.7 的 mIsNoRevokeContent 选项，开启后仅提示撤回动作而不附带撤回的具体内容；自己主动撤回的消息不受影响，正常放行。
+  - **不提示撤回内容开关**：开启后仅提示撤回动作而不附带撤回的具体内容；自己主动撤回的消息不受影响，正常放行。
 - **后台模糊特效**：切出微信呼出多任务后台卡片或退到后台时，自动同步覆盖全屏高斯模糊遮罩，回到微信前台时平滑淡出，防止他人窥屏。
+- **滑动消息快速引用回复**：在聊天界面向左或向右轻滑任意消息气泡，伴随触觉反馈直接调起微信原生「引用」回复框，开关实时生效无需重启。
 - **系统通话集成 (CallKit)**：微信语音与视频来电支持调起 iOS 系统原生电话接听界面。
 - **语音与消息增强**：
   - **消息转发增强** & **语音消息转发**（长按语音气泡菜单支持「转发语音」）
   - **群聊 / 私聊语音自动转文字**
-  - **左滑消息快速引用回复**
   - **隐藏朋友圈可见范围分组图标**
+
+---
+
+## 📝 更新日志 (Changelog)
+
+### v1.3.1
+- **新增**：密友锁定状态下彻底屏蔽全局搜索结果（挂载 FTSContactDataProvider、FTSContactSearchTask、FTSTopHitMgr 与 FTSMsgSearchTask），搜名字、备注、微信号、群名或聊天记录均无法搜出已隐藏的密友与密群，解锁后立即恢复正常搜索。
+- **修复**：重构「滑动消息快速引用回复」，基于 BaseMessageCellView 手势直接调起微信原生 onShowMsgReplyMenuItem: 引用逻辑，支持开关免重启实时生效。
+- **文档**：补充真机界面预览截图与版本迭代记录。
+
+### v1.3
+- **优化**：插件正式更名为 **「伯虎助手」**，全面升级为 iOS InsetGrouped 圆角卡片式 UI、顶部状态总览卡片与彩色 SF Symbols 图标徽章。
+- **优化**：消息防撤回默认提取并直接显示被撤回的具体消息内容（支持群聊剥离发送人前缀、引用卡片标题识别及多媒体类型识别），配合「不提示撤回内容」开关自由切换。
+
+### v1.2
+- **新增**：复刻「不提示撤回内容」开关，并支持自己主动撤回的消息正常放行。
+- **修复**：重构并启用「后台模糊特效」，多任务卡片与退后台同步覆盖高斯模糊保护层。
+
+### v1.1
+- **适配**：全面适配最新版微信 MMContext 服务发现架构与 MainSessionMgr 会话管理机制，解决好友/群聊选人列表读取、密友会话隐藏与解锁原位恢复、通讯录与朋友圈同步隐身问题。
+- **优化**：支持聊天隐藏状态下首页顶部未读消息总数 微信(N) 与角标正常累加显示。
 
 ---
 
@@ -98,11 +128,12 @@
     ├── Makefile                                   # 纯 Clang 零依赖构建脚本 (arm64)
     ├── README.md                                  # 项目说明文档
     ├── LICENSE                                    # MIT 开源协议
+    ├── screenshots/                               # 真机界面预览截图
     ├── build/
-    │   └── BHWeChatPlugin.dylib                   # 最新预编译签名动态库 (v1.3)
+    │   └── BHWeChatPlugin.dylib                   # 最新预编译签名动态库 (v1.3.1)
     └── src/
         ├── BHPluginConfig.h / .m                  # 全局配置持久化与 MMContext 跨版本服务获取
-        ├── BHWeChatTweak.m                        # 核心 Hook 逻辑 (密友/防撤回/后台模糊/CallKit等)
+        ├── BHWeChatTweak.m                        # 核心 Hook 逻辑 (密友/搜索过滤/防撤回/快速引用/后台模糊等)
         ├── BHSettingsViewController.h / .m        # 「伯虎助手」主设置页 (卡片化 UI)
         ├── BHSessionBoxViewController.h / .m      # 密友功能设置中心
         ├── BHFriendSelectViewController.h / .m    # 好友/群聊独立多选器与底部已选头像展开栏

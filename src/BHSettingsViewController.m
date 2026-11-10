@@ -80,6 +80,7 @@ typedef NS_ENUM(NSInteger, BHSettingSectionType) {
     [card addSubview:titleLabel];
 
     UILabel *verBadge = [[UILabel alloc] initWithFrame:CGRectMake(152, 18, 44, 18)];
+    verBadge.frame = CGRectMake(152, 18, 54, 18);
     verBadge.text = [NSString stringWithFormat:@"v%@", kBHPluginVersion];
     verBadge.font = [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
     verBadge.textAlignment = NSTextAlignmentCenter;

@@ -6,7 +6,7 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 
-#define kBHPluginVersion @"1.3"
+#define kBHPluginVersion @"1.3.1"
 #define kBHConfigKey @"com.bh.wechat.plugin.config.v5"
 
 // 兼容微信 8.0.79 / 8.0.80+ (MMContext) 与旧版 (MMServiceCenter) 的通用服务获取函数

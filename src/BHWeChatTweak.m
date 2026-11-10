@@ -73,6 +73,30 @@ static IMP orig_voice_operationMenuItems = NULL;
 static IMP orig_voice_canPerformAction = NULL;
 static IMP orig_timeline_layoutSubviews = NULL;
 static IMP orig_msg_swipeActions = NULL;
+static IMP orig_BaseMessageCellView_layoutFinished = NULL;
+
+static IMP orig_FTSContactDataProvider_getDicContacts = NULL;
+static IMP orig_FTSContactDataProvider_getAllContacts = NULL;
+static IMP orig_FTSContactDataProvider_getMMSingleContactsWithOpenIM = NULL;
+static IMP orig_FTSContactDataProvider_getMMSingleContactsWithGroup = NULL;
+static IMP orig_FTSContactDataProvider_getMMSingleContact = NULL;
+static IMP orig_FTSContactDataProvider_getMMSingleFriendContact = NULL;
+static IMP orig_FTSContactDataProvider_getGroupContact = NULL;
+
+static IMP orig_FTSContactSearchTask_getAllContacts = NULL;
+static IMP orig_FTSContactSearchTask_getSingleContacts = NULL;
+static IMP orig_FTSContactSearchTask_getSingleContactsCount = NULL;
+static IMP orig_FTSContactSearchTask_getGroupContacts = NULL;
+static IMP orig_FTSContactSearchTask_getGroupContactsCount = NULL;
+static IMP orig_FTSContactSearchTask_getTotalCount = NULL;
+
+static IMP orig_FTSTopHitMgr_isNormalOrChatRoomContact = NULL;
+static IMP orig_FTSTopHitMgr_getTopHitItems = NULL;
+static IMP orig_FTSTopHitMgr_getTopHitCount = NULL;
+static IMP orig_FTSTopHitMgr_hasTopHit = NULL;
+
+static IMP orig_FTSMsgSearchTask_getSearchResult = NULL;
+static IMP orig_FTSIntelligentMsgSearchTask_getSearchResult = NULL;
 
 static UIVisualEffectView *s_blurView = nil;
 static uint64_t s_miyouLockGeneration = 0;
@@ -939,6 +963,209 @@ static BOOL hook_WCFacade_filterTimelineItem(id self, SEL _cmd, id item) {
         return ((BOOL(*)(id, SEL, id))orig_WCFacade_filterTimelineItem)(self, _cmd, item);
     }
     return NO;
+}
+
+// ============================================================
+// MARK: - 密友搜索结果彻底隐身 (FTSContactDataProvider / FTSContactSearchTask / FTSTopHitMgr / FTSMsgSearchTask)
+// ============================================================
+
+static NSMutableDictionary *hook_FTSContactDataProvider_getDicContacts(id self, SEL _cmd) {
+    NSMutableDictionary *dic = nil;
+    if (orig_FTSContactDataProvider_getDicContacts) {
+        dic = ((NSMutableDictionary *(*)(id, SEL))orig_FTSContactDataProvider_getDicContacts)(self, _cmd);
+    }
+    BHPluginConfig *config = [BHPluginConfig sharedConfig];
+    if (!dic || ![dic isKindOfClass:[NSDictionary class]] || !config.enableSessionBox || config.sessionBoxUnlocked || config.isSelectingContacts) {
+        return dic;
+    }
+    @try {
+        NSMutableDictionary *filtered = [NSMutableDictionary dictionaryWithCapacity:dic.count];
+        for (id key in dic.allKeys) {
+            id contact = dic[key];
+            NSString *u = [ key isKindOfClass:[NSString class]] ? (NSString *)key : nil;
+            if (!u && [contact respondsToSelector:@selector(m_nsUsrName)]) {
+                u = [contact performSelector:@selector(m_nsUsrName)];
+            }
+            if (u && BHIsHiddenUserName(u)) {
+                continue;
+            }
+            filtered[key] = contact;
+        }
+        return filtered;
+    } @catch (NSException *e) {
+        return dic;
+    }
+}
+
+static id hook_FTSContactDataProvider_getAllContacts(id self, SEL _cmd, BOOL arg1) {
+    id list = orig_FTSContactDataProvider_getAllContacts
+        ? ((id(*)(id, SEL, BOOL))orig_FTSContactDataProvider_getAllContacts)(self, _cmd, arg1) : nil;
+    return [[BHFilterContactArray(list) mutableCopy] ?: list mutableCopy];
+}
+
+#define BH_DEFINE_FTS_ARRAY_HOOK(funcName, origPtr) \
+static id funcName(id self, SEL _cmd) { \
+    id list = origPtr ? ((id(*)(id, SEL))origPtr)(self, _cmd) : nil; \
+    if ([list isKindOfClass:[NSArray class]]) { \
+        return [BHFilterContactArray(list) mutableCopy]; \
+    } \
+    return list; \
+}
+
+BH_DEFINE_FTS_ARRAY_HOOK(hook_FTSContactDataProvider_getMMSingleContactsWithOpenIM, orig_FTSContactDataProvider_getMMSingleContactsWithOpenIM)
+BH_DEFINE_FTS_ARRAY_HOOK(hook_FTSContactDataProvider_getMMSingleContactsWithGroup, orig_FTSContactDataProvider_getMMSingleContactsWithGroup)
+BH_DEFINE_FTS_ARRAY_HOOK(hook_FTSContactDataProvider_getMMSingleContact, orig_FTSContactDataProvider_getMMSingleContact)
+BH_DEFINE_FTS_ARRAY_HOOK(hook_FTSContactDataProvider_getMMSingleFriendContact, orig_FTSContactDataProvider_getMMSingleFriendContact)
+BH_DEFINE_FTS_ARRAY_HOOK(hook_FTSContactDataProvider_getGroupContact, orig_FTSContactDataProvider_getGroupContact)
+
+static void BHPruneFTSContactSearchTask(id task) {
+    if (!task) return;
+    BHPluginConfig *config = [BHPluginConfig sharedConfig];
+    if (!config.enableSessionBox || config.sessionBoxUnlocked || config.isSelectingContacts) return;
+    @try {
+        const char *ivarNames[] = {"m_arrSingleContact", "m_arrGroupContact", "m_allContact"};
+        NSMutableDictionary *matchTips = nil;
+        Ivar tipsIvar = class_getInstanceVariable([task class], "m_dicMatchTips");
+        if (tipsIvar) {
+            id val = object_getIvar(task, tipsIvar);
+            if ([val isKindOfClass:[NSMutableDictionary class]]) matchTips = val;
+        }
+        for (int i = 0; i < 3; i++) {
+            Ivar iv = class_getInstanceVariable([task class], ivarNames[i]);
+            if (!iv) continue;
+            id arrObj = object_getIvar(task, iv);
+            if (![arrObj isKindOfClass:[NSMutableArray class]]) continue;
+            NSMutableArray *arr = (NSMutableArray *)arrObj;
+            for (NSInteger idx = (NSInteger)arr.count - 1; idx >= 0; idx--) {
+                id c = arr[idx];
+                NSString *u = nil;
+                if ([c isKindOfClass:[NSString class]]) u = (NSString *)c;
+                else if ([c respondsToSelector:@selector(m_nsUsrName)]) u = [c performSelector:@selector(m_nsUsrName)];
+                else if ([c respondsToSelector:@selector(m_nsUserName)]) u = [c performSelector:@selector(m_nsUserName)];
+                if (u && BHIsHiddenUserName(u)) {
+                    [arr removeObjectAtIndex:idx];
+                    if (matchTips) [matchTips removeObjectForKey:u];
+                }
+            }
+        }
+    } @catch (NSException *e) {}
+}
+
+static id hook_FTSContactSearchTask_getAllContacts(id self, SEL _cmd) {
+    BHPruneFTSContactSearchTask(self);
+    id list = orig_FTSContactSearchTask_getAllContacts ? ((id(*)(id, SEL))orig_FTSContactSearchTask_getAllContacts)(self, _cmd) : nil;
+    return [list isKindOfClass:[NSArray class]] ? [BHFilterContactArray(list) mutableCopy] : list;
+}
+
+static id hook_FTSContactSearchTask_getSingleContacts(id self, SEL _cmd) {
+    BHPruneFTSContactSearchTask(self);
+    id list = orig_FTSContactSearchTask_getSingleContacts ? ((id(*)(id, SEL))orig_FTSContactSearchTask_getSingleContacts)(self, _cmd) : nil;
+    return [list isKindOfClass:[NSArray class]] ? [BHFilterContactArray(list) mutableCopy] : list;
+}
+
+static unsigned int hook_FTSContactSearchTask_getSingleContactsCount(id self, SEL _cmd) {
+    BHPruneFTSContactSearchTask(self);
+    return orig_FTSContactSearchTask_getSingleContactsCount
+        ? ((unsigned int(*)(id, SEL))orig_FTSContactSearchTask_getSingleContactsCount)(self, _cmd) : 0;
+}
+
+static id hook_FTSContactSearchTask_getGroupContacts(id self, SEL _cmd) {
+    BHPruneFTSContactSearchTask(self);
+    id list = orig_FTSContactSearchTask_getGroupContacts ? ((id(*)(id, SEL))orig_FTSContactSearchTask_getGroupContacts)(self, _cmd) : nil;
+    return [list isKindOfClass:[NSArray class]] ? [BHFilterContactArray(list) mutableCopy] : list;
+}
+
+static unsigned int hook_FTSContactSearchTask_getGroupContactsCount(id self, SEL _cmd) {
+    BHPruneFTSContactSearchTask(self);
+    return orig_FTSContactSearchTask_getGroupContactsCount
+        ? ((unsigned int(*)(id, SEL))orig_FTSContactSearchTask_getGroupContactsCount)(self, _cmd) : 0;
+}
+
+static unsigned int hook_FTSContactSearchTask_getTotalCount(id self, SEL _cmd) {
+    BHPruneFTSContactSearchTask(self);
+    return orig_FTSContactSearchTask_getTotalCount
+        ? ((unsigned int(*)(id, SEL))orig_FTSContactSearchTask_getTotalCount)(self, _cmd) : 0;
+}
+
+static BOOL hook_FTSTopHitMgr_isNormalOrChatRoomContact(id self, SEL _cmd, id contact) {
+    BHPluginConfig *config = [BHPluginConfig sharedConfig];
+    if (config.enableSessionBox && !config.sessionBoxUnlocked && contact) {
+        NSString *u = [contact respondsToSelector:@selector(m_nsUsrName)] ? [contact performSelector:@selector(m_nsUsrName)] : nil;
+        if (u && BHIsHiddenUserName(u)) return NO;
+    }
+    return orig_FTSTopHitMgr_isNormalOrChatRoomContact
+        ? ((BOOL(*)(id, SEL, id))orig_FTSTopHitMgr_isNormalOrChatRoomContact)(self, _cmd, contact) : NO;
+}
+
+static NSArray *BHFilterSearchResultItems(NSArray *items) {
+    if (!items || ![items isKindOfClass:[NSArray class]]) return items;
+    BHPluginConfig *config = [BHPluginConfig sharedConfig];
+    if (!config.enableSessionBox || config.sessionBoxUnlocked || config.isSelectingContacts) return items;
+    NSMutableArray *filtered = [NSMutableArray arrayWithCapacity:items.count];
+    for (id item in items) {
+        NSString *u = nil;
+        if ([item isKindOfClass:[NSString class]]) {
+            u = (NSString *)item;
+        } else {
+            if ([item respondsToSelector:@selector(m_nsUsrName)]) u = [item performSelector:@selector(m_nsUsrName)];
+            if (!u && [item respondsToSelector:@selector(m_nsUserName)]) u = [item performSelector:@selector(m_nsUserName)];
+            if (!u && [item respondsToSelector:NSSelectorFromString(@"userName")]) u = [item performSelector:NSSelectorFromString(@"userName")];
+            if (!u && [item respondsToSelector:@selector(m_contact)]) {
+                id c = [item performSelector:@selector(m_contact)];
+                if ([c respondsToSelector:@selector(m_nsUsrName)]) u = [c performSelector:@selector(m_nsUsrName)];
+            }
+        }
+        if (u && BHIsHiddenUserName(u)) {
+            continue;
+        }
+        [filtered addObject:item];
+    }
+    return filtered;
+}
+
+static id hook_FTSTopHitMgr_getTopHitItems(id self, SEL _cmd, unsigned int type) {
+    id items = orig_FTSTopHitMgr_getTopHitItems
+        ? ((id(*)(id, SEL, unsigned int))orig_FTSTopHitMgr_getTopHitItems)(self, _cmd, type) : nil;
+    if ([items isKindOfClass:[NSArray class]]) {
+        return [BHFilterSearchResultItems(items) mutableCopy];
+    }
+    return items;
+}
+
+static unsigned int hook_FTSTopHitMgr_getTopHitCount(id self, SEL _cmd, unsigned int type) {
+    BHPluginConfig *config = [BHPluginConfig sharedConfig];
+    if (config.enableSessionBox && !config.sessionBoxUnlocked) {
+        if ([self respondsToSelector:NSSelectorFromString(@"getTopHitItems:")]) {
+            id items = ((id(*)(id, SEL, unsigned int))objc_msgSend)(self, NSSelectorFromString(@"getTopHitItems:"), type);
+            if ([items isKindOfClass:[NSArray class]]) return (unsigned int)((NSArray *)items).count;
+        }
+    }
+    return orig_FTSTopHitMgr_getTopHitCount
+        ? ((unsigned int(*)(id, SEL, unsigned int))orig_FTSTopHitMgr_getTopHitCount)(self, _cmd, type) : 0;
+}
+
+static BOOL hook_FTSTopHitMgr_hasTopHit(id self, SEL _cmd, unsigned int type) {
+    BHPluginConfig *config = [BHPluginConfig sharedConfig];
+    if (config.enableSessionBox && !config.sessionBoxUnlocked) {
+        if ([self respondsToSelector:NSSelectorFromString(@"getTopHitCount:")]) {
+            unsigned int count = ((unsigned int(*)(id, SEL, unsigned int))objc_msgSend)(self, NSSelectorFromString(@"getTopHitCount:"), type);
+            return count > 0;
+        }
+    }
+    return orig_FTSTopHitMgr_hasTopHit
+        ? ((BOOL(*)(id, SEL, unsigned int))orig_FTSTopHitMgr_hasTopHit)(self, _cmd, type) : NO;
+}
+
+static id hook_FTSMsgSearchTask_getSearchResult(id self, SEL _cmd) {
+    id res = orig_FTSMsgSearchTask_getSearchResult
+        ? ((id(*)(id, SEL))orig_FTSMsgSearchTask_getSearchResult)(self, _cmd) : nil;
+    return [res isKindOfClass:[NSArray class]] ? BHFilterSearchResultItems(res) : res;
+}
+
+static id hook_FTSIntelligentMsgSearchTask_getSearchResult(id self, SEL _cmd) {
+    id res = orig_FTSIntelligentMsgSearchTask_getSearchResult
+        ? ((id(*)(id, SEL))orig_FTSIntelligentMsgSearchTask_getSearchResult)(self, _cmd) : nil;
+    return [res isKindOfClass:[NSArray class]] ? BHFilterSearchResultItems(res) : res;
 }
 
 // 监听添加朋友页面出现并给输入框绑定监听 (100% 稳定，绝不崩溃)
@@ -1997,8 +2224,52 @@ static void hook_applicationDidBecomeActive(id self, SEL _cmd, UIApplication *ap
 
 
 // ============================================================
-// MARK: - 9. 消息快速引用回复 (零开销优化)
+// MARK: - 9. 消息快速引用回复 (复刻 3.8.7 BaseMessageCellView 手势滑动触发 onShowMsgReplyMenuItem:)
 // ============================================================
+
+static void bh_onMessageSwiped(id self, SEL _cmd, UISwipeGestureRecognizer *gesture) {
+    if (![BHPluginConfig sharedConfig].enableQuickQuote) return;
+    @try {
+        UIImpactFeedbackGenerator *gen = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+        [gen impactOccurred];
+
+        // 优先调用微信 BaseMessageCellView 原生引用菜单响应方法 onShowMsgReplyMenuItem:
+        SEL selShowReply = NSSelectorFromString(@"onShowMsgReplyMenuItem:");
+        if ([self respondsToSelector:selShowReply]) {
+            ((void(*)(id, SEL, id))objc_msgSend)(self, selShowReply, nil);
+            return;
+        }
+        // 备用：调用 m_delegate 的 onReplyMsg:
+        id vm = [self respondsToSelector:NSSelectorFromString(@"viewModel")]
+            ? ((id(*)(id, SEL))objc_msgSend)(self, NSSelectorFromString(@"viewModel")) : nil;
+        id msgWrap = (vm && [vm respondsToSelector:NSSelectorFromString(@"messageWrap")])
+            ? ((id(*)(id, SEL))objc_msgSend)(vm, NSSelectorFromString(@"messageWrap")) : nil;
+        Ivar delIvar = class_getInstanceVariable([self class], "m_delegate");
+        id delegate = delIvar ? object_getIvar(self, delIvar) : nil;
+        if (delegate && msgWrap && [delegate respondsToSelector:NSSelectorFromString(@"onReplyMsg:")]) {
+            ((void(*)(id, SEL, id))objc_msgSend)(delegate, NSSelectorFromString(@"onReplyMsg:"), msgWrap);
+        }
+    } @catch (NSException *e) {}
+}
+
+static void hook_BaseMessageCellView_layoutFinished(id self, SEL _cmd) {
+    if (orig_BaseMessageCellView_layoutFinished) {
+        ((void(*)(id, SEL))orig_BaseMessageCellView_layoutFinished)(self, _cmd);
+    }
+    @try {
+        UIView *cellView = (UIView *)self;
+        if (![objc_getAssociatedObject(cellView, "BHSwipeQuoteInstalled") boolValue]) {
+            objc_setAssociatedObject(cellView, "BHSwipeQuoteInstalled", @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            UISwipeGestureRecognizer *leftSwipe = [[UISwipeGestureRecognizer alloc] initWithTarget:cellView action:NSSelectorFromString(@"bh_onMessageSwiped:")];
+            leftSwipe.direction = UISwipeGestureRecognizerDirectionLeft;
+            [cellView addGestureRecognizer:leftSwipe];
+
+            UISwipeGestureRecognizer *rightSwipe = [[UISwipeGestureRecognizer alloc] initWithTarget:cellView action:NSSelectorFromString(@"bh_onMessageSwiped:")];
+            rightSwipe.direction = UISwipeGestureRecognizerDirectionRight;
+            [cellView addGestureRecognizer:rightSwipe];
+        }
+    } @catch (NSException *e) {}
+}
 
 static id hook_msg_swipeActions(id self, SEL _cmd, UITableView *tableView, NSIndexPath *indexPath) {
     id original = nil;
@@ -2210,6 +2481,61 @@ static void BHInstallAllHooks(void) {
     // 3.1.4 朋友圈隐藏暂时只保留低风险数据层拦截。
     // WCTimeLineCellView 布局钩子在 8.0.79 上会频繁触发，未验证前不再挂载。
 
+    // 3.1.4 密友搜索过滤 (FTSContactDataProvider / FTSContactSearchTask / FTSTopHitMgr / FTSMsgSearchTask)
+    Class ftsProviderCls = objc_getClass("FTSContactDataProvider");
+    if (ftsProviderCls) {
+        BHHookMethod(ftsProviderCls, NSSelectorFromString(@"getDicContacts"),
+                     (IMP)hook_FTSContactDataProvider_getDicContacts, &orig_FTSContactDataProvider_getDicContacts);
+        BHHookMethod(ftsProviderCls, NSSelectorFromString(@"getAllContacts:"),
+                     (IMP)hook_FTSContactDataProvider_getAllContacts, &orig_FTSContactDataProvider_getAllContacts);
+        BHHookMethod(ftsProviderCls, NSSelectorFromString(@"getMMSingleContactsWithOpenIM"),
+                     (IMP)hook_FTSContactDataProvider_getMMSingleContactsWithOpenIM, &orig_FTSContactDataProvider_getMMSingleContactsWithOpenIM);
+        BHHookMethod(ftsProviderCls, NSSelectorFromString(@"getMMSingleContactsWithGroup"),
+                     (IMP)hook_FTSContactDataProvider_getMMSingleContactsWithGroup, &orig_FTSContactDataProvider_getMMSingleContactsWithGroup);
+        BHHookMethod(ftsProviderCls, NSSelectorFromString(@"getMMSingleContact"),
+                     (IMP)hook_FTSContactDataProvider_getMMSingleContact, &orig_FTSContactDataProvider_getMMSingleContact);
+        BHHookMethod(ftsProviderCls, NSSelectorFromString(@"getMMSingleFriendContact"),
+                     (IMP)hook_FTSContactDataProvider_getMMSingleFriendContact, &orig_FTSContactDataProvider_getMMSingleFriendContact);
+        BHHookMethod(ftsProviderCls, NSSelectorFromString(@"getGroupContact"),
+                     (IMP)hook_FTSContactDataProvider_getGroupContact, &orig_FTSContactDataProvider_getGroupContact);
+    }
+    Class ftsTaskCls = objc_getClass("FTSContactSearchTask");
+    if (ftsTaskCls) {
+        BHHookMethod(ftsTaskCls, NSSelectorFromString(@"getAllContacts"),
+                     (IMP)hook_FTSContactSearchTask_getAllContacts, &orig_FTSContactSearchTask_getAllContacts);
+        BHHookMethod(ftsTaskCls, NSSelectorFromString(@"getSingleContacts"),
+                     (IMP)hook_FTSContactSearchTask_getSingleContacts, &orig_FTSContactSearchTask_getSingleContacts);
+        BHHookMethod(ftsTaskCls, NSSelectorFromString(@"getSingleContactsCount"),
+                     (IMP)hook_FTSContactSearchTask_getSingleContactsCount, &orig_FTSContactSearchTask_getSingleContactsCount);
+        BHHookMethod(ftsTaskCls, NSSelectorFromString(@"getGroupContacts"),
+                     (IMP)hook_FTSContactSearchTask_getGroupContacts, &orig_FTSContactSearchTask_getGroupContacts);
+        BHHookMethod(ftsTaskCls, NSSelectorFromString(@"getGroupContactsCount"),
+                     (IMP)hook_FTSContactSearchTask_getGroupContactsCount, &orig_FTSContactSearchTask_getGroupContactsCount);
+        BHHookMethod(ftsTaskCls, NSSelectorFromString(@"getTotalCount"),
+                     (IMP)hook_FTSContactSearchTask_getTotalCount, &orig_FTSContactSearchTask_getTotalCount);
+    }
+    Class ftsTopHitCls = objc_getClass("FTSTopHitMgr");
+    if (ftsTopHitCls) {
+        BHHookMethod(ftsTopHitCls, NSSelectorFromString(@"isNormalOrChatRoomContact:"),
+                     (IMP)hook_FTSTopHitMgr_isNormalOrChatRoomContact, &orig_FTSTopHitMgr_isNormalOrChatRoomContact);
+        BHHookMethod(ftsTopHitCls, NSSelectorFromString(@"getTopHitItems:"),
+                     (IMP)hook_FTSTopHitMgr_getTopHitItems, &orig_FTSTopHitMgr_getTopHitItems);
+        BHHookMethod(ftsTopHitCls, NSSelectorFromString(@"getTopHitCount:"),
+                     (IMP)hook_FTSTopHitMgr_getTopHitCount, &orig_FTSTopHitMgr_getTopHitCount);
+        BHHookMethod(ftsTopHitCls, NSSelectorFromString(@"hasTopHit:"),
+                     (IMP)hook_FTSTopHitMgr_hasTopHit, &orig_FTSTopHitMgr_hasTopHit);
+    }
+    Class ftsMsgTaskCls = objc_getClass("FTSMsgSearchTask");
+    if (ftsMsgTaskCls) {
+        BHHookMethod(ftsMsgTaskCls, NSSelectorFromString(@"getSearchResult"),
+                     (IMP)hook_FTSMsgSearchTask_getSearchResult, &orig_FTSMsgSearchTask_getSearchResult);
+    }
+    Class ftsIntMsgTaskCls = objc_getClass("FTSIntelligentMsgSearchTask");
+    if (ftsIntMsgTaskCls) {
+        BHHookMethod(ftsIntMsgTaskCls, NSSelectorFromString(@"getSearchResult"),
+                     (IMP)hook_FTSIntelligentMsgSearchTask_getSearchResult, &orig_FTSIntelligentMsgSearchTask_getSearchResult);
+    }
+
     // 监听退到后台及即将失去焦点的通知作为双重保障
     [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationWillResignActiveNotification
                                                       object:nil
@@ -2337,13 +2663,18 @@ static void BHInstallAllHooks(void) {
     // 7. 后台自动上锁：只保留系统通知，不再同时挂 AppDelegate 生命周期方法。
     //    这样可以避免同一行为被多个钩子重复触发，也让 8.0.79 启动路径更干净。
     
-    // 8. 消息快速引用回复：只有用户开启该功能时才挂载聊天页 swipe 钩子。
-    if ([BHPluginConfig sharedConfig].enableQuickQuote) {
-        Class chatVCCls = objc_getClass("BaseMsgContentViewController");
-        if (chatVCCls) {
-            BHHookMethod(chatVCCls, NSSelectorFromString(@"tableView:trailingSwipeActionsConfigurationForRowAtIndexPath:"),
-                         (IMP)hook_msg_swipeActions, &orig_msg_swipeActions);
-        }
+    // 8. 消息快速引用回复：挂载 BaseMessageCellView 手势钩子，内部动态读取 enableQuickQuote 开关，无需重启即可生效
+    Class baseMsgCellCls = objc_getClass("BaseMessageCellView");
+    if (baseMsgCellCls) {
+        BHAddMethod(baseMsgCellCls, NSSelectorFromString(@"bh_onMessageSwiped:"),
+                    (IMP)bh_onMessageSwiped, "v@:@");
+        BHHookMethod(baseMsgCellCls, NSSelectorFromString(@"layoutFinished"),
+                     (IMP)hook_BaseMessageCellView_layoutFinished, &orig_BaseMessageCellView_layoutFinished);
+    }
+    Class chatVCCls = objc_getClass("BaseMsgContentViewController");
+    if (chatVCCls) {
+        BHHookMethod(chatVCCls, NSSelectorFromString(@"tableView:trailingSwipeActionsConfigurationForRowAtIndexPath:"),
+                     (IMP)hook_msg_swipeActions, &orig_msg_swipeActions);
     }
 
     // 摇一摇隐藏 Hook (无论是系统 motion 还是传感器均在内部动态根据配置开关触发)
