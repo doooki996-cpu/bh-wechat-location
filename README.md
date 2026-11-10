@@ -1,11 +1,11 @@
 # 伯虎助手 (BHWeChatPlugin)
 
 [![Platform](https://img.shields.io/badge/Platform-iOS%2015.0%2B-blue.svg)](https://www.apple.com/ios/)
-[![WeChat](https://img.shields.io/badge/WeChat-8.0.80%20%E5%B7%B2%E9%80%82%E9%85%8D-07C160.svg)](https://weixin.qq.com/)
+[![WeChat](https://img.shields.io/badge/WeChat-%E6%9C%80%E6%96%B0%E7%89%88%E5%B7%B2%E9%80%82%E9%85%8D-07C160.svg)](https://weixin.qq.com/)
 [![Version](https://img.shields.io/badge/Version-v1.3-brightgreen.svg)](./src/BHPluginConfig.h)
 [![License](https://img.shields.io/badge/License-MIT-orange.svg)](./LICENSE)
 
-**伯虎助手 (BHWeChatPlugin)** 是一款专为 iOS 最新版微信（**已完美适配微信 8.0.80**）打造的轻量、纯净增强插件，支持 **自签 IPA 注入**（轻松签 ESign、全能签 GBox、Sideloadly、牛蛙助手等）以及 **TrollFools / 巨魔免越狱注入**。
+**伯虎助手 (BHWeChatPlugin)** 是一款专为 iOS 最新版微信（**已完美适配最新版微信**）打造的轻量、纯净增强插件，支持 **自签 IPA 注入**（轻松签 ESign、全能签 GBox、Sideloadly、牛蛙助手等）以及 **TrollFools / 巨魔免越狱注入**。
 
 ---
 
@@ -13,20 +13,20 @@
 
 本项目参考了 **老猫（25mao）的「微信助手」** 进行逆向分析与重构开发。
 
-由于老猫的微信助手已经停止更新（在微信 8.0.79 / 8.0.80 架构升级移除 +[MMServiceCenter defaultCenter] 后出现无法读取联系人列表、闪退及隐藏失效等问题），且原版微信助手体积庞大、功能过于臃肿，因此本项目对其进行了彻底精简与重构：
+由于老猫的微信助手已经停止更新（在最新版微信底层架构升级移除 +[MMServiceCenter defaultCenter] 后出现无法读取联系人列表、闪退及隐藏失效等问题），且原版微信助手体积庞大、功能过于臃肿，因此本项目对其进行了彻底精简与重构：
 
 - **去繁就简**：剔除所有冗余、高耗电与不稳定模块，只保留日常真正需要的高频核心功能，编译后动态库体积仅约 **370 KB**。
-- **完美适配微信 8.0.80**：针对微信 8.0.80 全新的 MMContext 服务发现机制、MainSessionMgr 会话重建管线、ContactsDataLogic 脏标记刷新机制以及 WCFacade 朋友圈过滤接口进行了底层原生级适配。
+- **完美适配最新版微信**：针对新版微信全新的 MMContext 服务发现机制、MainSessionMgr 会话重建管线、ContactsDataLogic 脏标记刷新机制以及 WCFacade 朋友圈过滤接口进行了底层原生级适配。
 - **现代化原生 UI**：采用 iOS InsetGrouped 圆角分组卡片、状态总览头部卡片与彩色 SF Symbols 图标徽章，所有功能初始默认关闭，按需开启。
 
 ---
 
-## 🔒 核心主打：密友功能（完美适配微信 8.0.80）
+## 🔒 核心主打：密友功能（完美适配最新版微信）
 
-伯虎助手将原版最受好评的 **「密友（隐私会话盒子）」** 功能进行了 1:1 深度还原与增强，在最新微信 **8.0.80** 上稳定流畅运行：
+伯虎助手将原版最受好评的 **「密友（隐私会话盒子）」** 功能进行了 1:1 深度还原与增强，在最新版微信上稳定流畅运行：
 
 1. **全场景彻底隐身（首页 + 通讯录 + 朋友圈）**
-   - **首页聊天列表隐身**：基于微信 8.0.80 的 MainSessionMgr 数据源级过滤与单元格双重防护，锁定状态下密友与密群在首页聊天列表中完全隐形，不留空白行。
+   - **首页聊天列表隐身**：基于新版微信的 MainSessionMgr 数据源级过滤与单元格双重防护，锁定状态下密友与密群在首页聊天列表中完全隐形，不留空白行。
    - **通讯录联系人列表隐身**：挂载 CContactMgr 与 ContactsDataLogic，锁定状态下密友从通讯录列表、字母索引及底部联系人总数中彻底隐藏。
    - **朋友圈动态隐身**：基于 -[WCFacade filterTimelineItem:] 原生过滤接口，锁定状态下自动隐藏密友发布的朋友圈动态，进入朋友圈不闪退、不卡顿。
 
@@ -74,7 +74,7 @@
 ### 方式一：直接使用编译好的动态库进行自签注入
 
 1. 获取仓库 build/BHWeChatPlugin.dylib（或 Releases 页面下载最新 BHWeChatPlugin.dylib）。
-2. 准备微信 **8.0.80**（或 8.0.x）砸壳 IPA 包，使用以下任意工具将 BHWeChatPlugin.dylib 注入并签名安装：
+2. 准备最新版微信砸壳 IPA 包，使用以下任意工具将 BHWeChatPlugin.dylib 注入并签名安装：
    - **自签工具（免越狱）**：轻松签 (ESign)、全能签 (GBox)、Sideloadly、牛蛙助手、AltStore、Feather 等（在「注入库 / 添加动态库」中选择 BHWeChatPlugin.dylib 注入即可）。
    - **巨魔 (TrollStore)**：使用 **TrollFools** 选择微信 App，直接注入 BHWeChatPlugin.dylib。
 3. 打开微信 → 进入 **「我」→「设置」** → 在「切换账号」正上方点击 **「伯虎助手」** 即可进入配置。
