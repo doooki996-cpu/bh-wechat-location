@@ -135,7 +135,7 @@
 
 可选的单测与依赖门禁（macOS）：
 
-    make test      # 运行 Tests/BHLocationTests.m（坐标转换 / 位移 / 解析 / 运动引擎 1000 步）
+    make test      # 运行 BHCoordMathTests + BHLocationMotionTests（纯 C 核心）+ BHLocationTests.m（Objective-C 端到端）
     make verify    # file + otool -L 检查：arm64 dylib，仅系统库，禁止 libsubstrate / ellekit 等
 
 ---
@@ -160,8 +160,9 @@
         ├── BHNotificationSettingsViewController.h / .m # 密友通知伪装与铃声设置
         ├── BHHookUtils.h                          # Objective-C Runtime Method Swizzling 工具
         ├── BHCoordMath.h / .c                     # 纯 C 坐标数学核心（大陆多边形 / GCJ-02 / BD-09 / 位移 / 方位角）
+        ├── BHLocationMotion.h / .c                # 纯 C 运动核心（三种模式状态机 / 随机 / 抖动 / 精度），可本机单测
         ├── BHCoordTransform.h / .m                # 坐标转换包装 + 坐标文本 / 地图链接解析
-        ├── BHLocationEngine.h / .m                # 虚拟定位运动引擎（静止微漂移 / 区域随机漫游 / 纯定点）
+        ├── BHLocationEngine.h / .m                # 虚拟定位引擎（持锁调用 BHLocationMotion 并封装 CLLocation）
         ├── BHLocationHook.h / .m                  # CoreLocation / MapKit 定位 Hook（热开关、重入守卫、内部白名单）
         ├── BHLocationSettingsViewController.h / .m # 虚拟定位设置页
         ├── BHMapPickerViewController.h / .m       # 地图选点 / 搜索 / 坐标输入 / 底图切换

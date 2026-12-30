@@ -17,6 +17,7 @@ SRCS = src/BHPluginConfig.m \
        src/BHGroupSelectViewController.m \
        src/BHWeChatTweak.m \
        src/BHCoordMath.c \
+       src/BHLocationMotion.c \
        src/BHCoordTransform.m \
        src/BHLocationEngine.m \
        src/BHLocationHook.m \
@@ -74,6 +75,8 @@ test: build_dir
 	./$(TEST_BIN)
 	$(HOST_CC) -std=c11 -Isrc Tests/BHCoordMathTests.c src/BHCoordMath.c -lm -o build/BHCoordMathTests
 	./build/BHCoordMathTests
+	$(HOST_CC) -std=c11 -Isrc Tests/BHLocationMotionTests.c src/BHLocationMotion.c src/BHCoordMath.c -lm -o build/BHLocationMotionTests
+	./build/BHLocationMotionTests
 
 # 依赖门禁：必须为 arm64 Mach-O dylib；otool -L 只允许系统库（出现 libsubstrate 或非系统路径直接失败）
 verify: $(OUTPUT)
