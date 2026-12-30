@@ -1,0 +1,56 @@
+name: Build BHWeChatPlugin
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Test, Build & Verify (macOS arm64)
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode / Clang versions
+        run: |
+          xcode-select -p
+          xcodebuild -version
+          clang --version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Run location unit tests (make test)
+        run: make test
+
+      - name: Clean build arm64 dylib (make clean && make)
+        run: make clean && make
+
+      - name: Verify Mach-O & dependencies (make verify)
+        run: make verify
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd build
+          shasum -a 256 BHWeChatPlugin.dylib > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload dylib & checksum artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BHWeChatPlugin-dylib-${{ github.sha }}
+          if-no-files-found: error
+          retention-days: 30
+          path: |
+            build/BHWeChatPlugin.dylib
+            build/SHA256SUMS.txt

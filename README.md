@@ -2,7 +2,7 @@
 
 [![Platform](https://img.shields.io/badge/Platform-iOS%2015.0%2B-blue.svg)](https://www.apple.com/ios/)
 [![WeChat](https://img.shields.io/badge/WeChat-%E6%9C%80%E6%96%B0%E7%89%88%E5%B7%B2%E9%80%82%E9%85%8D-07C160.svg)](https://weixin.qq.com/)
-[![Version](https://img.shields.io/badge/Version-v1.3.1-brightgreen.svg)](./src/BHPluginConfig.h)
+[![Version](https://img.shields.io/badge/Version-v1.4.0-brightgreen.svg)](./src/BHPluginConfig.h)
 [![License](https://img.shields.io/badge/License-MIT-orange.svg)](./LICENSE)
 
 **伯虎助手 (BHWeChatPlugin)** 是一款专为 iOS 最新版微信（**已完美适配最新版微信**）打造的轻量、纯净增强插件，支持 **自签 IPA 注入**（轻松签 ESign、全能签 GBox、Sideloadly、牛蛙助手等）以及 **TrollFools / 巨魔免越狱注入**。
@@ -65,6 +65,14 @@
 
 ## ✨ 其他精简实用功能
 
+- **全球虚拟定位（v1.4.0 新增，默认关闭）**：
+  - 入口位于 **「我 → 设置 → 伯虎助手 → 虚拟定位」**，不创建任何悬浮窗；随密友「隐藏插件设置」联动隐身。
+  - 全屏 `MKMapView` 选点 + `MKLocalSearch` / `MKLocalSearchCompleter` 全球地名搜索 + 用户主动触发的 OpenStreetMap Nominatim 兜底、手动输入 `纬度, 经度` 或地图链接（Apple / Google / 高德 / 腾讯 / 百度 / geo:），自动把 WGS-84 / GCJ-02 / BD-09 归一化为标准 WGS-84。
+  - 中国大陆按多边形判定并做 GCJ-02 纠偏（配置与 `CLLocationManager` 注入层永远用 WGS-84，由微信原生管线处理国内偏移）；香港、澳门、台湾及海外任意地点零偏移。
+  - 三种模式：**静止微漂移**（默认，3~8 秒随机周期缓漂 + 高斯抖动）、**区域随机漫游**（半径 20~2000 m 内非周期随机移动，`speed`/`course` 与实际位移一致）、**纯定点**（±0.3 m 极微噪声）。
+  - 物理参数拟真：完整公开 `CLLocation` 构造器（`sourceInformation.isSimulatedBySoftware == NO`）、水平精度 5~14 m、垂直精度 4~10 m、海拔 ±0.4 m 微波动、时间戳恒为当前时间；切后台恢复不瞬移。
+  - 常用地点收藏夹（最多 50 条，左滑删除、点击切换）与 >15 km 跨距瞬移确认提醒；Apple MapKit 原生底图 / 全球纯 WGS-84 瓦片（OSM / Esri）可切换。
+  - 默认全部关闭：未开启时所有定位 Hook 第一行直接透传原 IMP；仅 Hook 公开的 `CLLocationManager` / `MKUserLocation`，不 Hook `-[CLLocation coordinate]`，不触碰微信私有定位类。
 - **消息防撤回 + 不提示撤回内容开关**：
   - **默认显示撤回内容**：当好友或群成员撤回消息时，拦截撤回动作并在聊天中插入系统灰条，直接展示被撤回的具体文字内容（例如：[20:15:30] 已拦截 "张三" 撤回的消息：今晚八点开会；媒体消息提示 [图片]、[语音]、[视频] 等并保留原消息）。
   - **不提示撤回内容开关**：开启后仅提示撤回动作而不附带撤回的具体内容；自己主动撤回的消息不受影响，正常放行。
@@ -79,6 +87,11 @@
 ---
 
 ## 📝 更新日志 (Changelog)
+
+### v1.4.0
+- **新增**：全球虚拟定位（地图选点、全球地名搜索 + OSM 兜底、坐标/地图链接输入与 WGS-84 / GCJ-02 / BD-09 归一化、三种拟真运动模式、收藏夹、>15 km 跨距提醒、底图切换）。
+- **新增**：`BHCoordMath` 纯 C 坐标数学核心、`Tests/BHLocationTests.m` 单测、`make test` / `make verify` 目标与 GitHub Actions（`macos-15`）自动构建校验。
+- **兼容**：原有密友隐私保护、后台模糊、防撤回、消息/语音转发、语音转文字、快速引用等全部功能与既有配置保持向后兼容。
 
 ### v1.3.1
 - **新增**：密友锁定状态下彻底屏蔽全局搜索结果（挂载 FTSContactDataProvider、FTSContactSearchTask、FTSTopHitMgr 与 FTSMsgSearchTask），搜名字、备注、微信号、群名或聊天记录均无法搜出已隐藏的密友与密群，解锁后立即恢复正常搜索。
@@ -120,6 +133,11 @@
 
 编译完成后，产物位于 build/BHWeChatPlugin.dylib。
 
+可选的单测与依赖门禁（macOS）：
+
+    make test      # 运行 Tests/BHLocationTests.m（坐标转换 / 位移 / 解析 / 运动引擎 1000 步）
+    make verify    # file + otool -L 检查：arm64 dylib，仅系统库，禁止 libsubstrate / ellekit 等
+
 ---
 
 ## 📁 目录结构
@@ -141,7 +159,15 @@
         ├── BHMiyouListViewController.h / .m       # 密友/密群名单管理视图
         ├── BHNotificationSettingsViewController.h / .m # 密友通知伪装与铃声设置
         ├── BHHookUtils.h                          # Objective-C Runtime Method Swizzling 工具
+        ├── BHCoordMath.h / .c                     # 纯 C 坐标数学核心（大陆多边形 / GCJ-02 / BD-09 / 位移 / 方位角）
+        ├── BHCoordTransform.h / .m                # 坐标转换包装 + 坐标文本 / 地图链接解析
+        ├── BHLocationEngine.h / .m                # 虚拟定位运动引擎（静止微漂移 / 区域随机漫游 / 纯定点）
+        ├── BHLocationHook.h / .m                  # CoreLocation / MapKit 定位 Hook（热开关、重入守卫、内部白名单）
+        ├── BHLocationSettingsViewController.h / .m # 虚拟定位设置页
+        ├── BHMapPickerViewController.h / .m       # 地图选点 / 搜索 / 坐标输入 / 底图切换
         └── WeChatHeaders.h                        # 微信逆向头文件声明
+    ├── Tests/BHLocationTests.m                    # macOS 单测（make test）
+    └── .github/workflows/build.yml                # GitHub Actions macos-15：test → build → verify → artifact
 
 ---
 

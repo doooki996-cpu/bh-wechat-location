@@ -7,6 +7,7 @@
 #import "BHHookUtils.h"
 #import "BHPluginConfig.h"
 #import "BHSettingsViewController.h"
+#import "BHLocationHook.h"
 #import <LocalAuthentication/LocalAuthentication.h>
 
 // ============================================================
@@ -2696,6 +2697,9 @@ __attribute__((constructor)) __attribute__((visibility("default")))
 static void BHPluginInitialize(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
+        // 尽早安装 CoreLocation / MapKit 定位 Hooks（捕获微信启动早期创建的 CLLocationManager）
+        // 其余微信私有类 Hook 仍维持 UIApplicationDidFinishLaunchingNotification 时机
+        BHInstallLocationHooks();
         [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidFinishLaunchingNotification
                                                           object:nil
                                                            queue:[NSOperationQueue mainQueue]

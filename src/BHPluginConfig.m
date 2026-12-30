@@ -2,6 +2,8 @@
 
 #import "BHPluginConfig.h"
 #import <objc/message.h>
+#import <math.h>
+#import "BHCoordTransform.h"
 
 id BHGetService(Class cls) {
     if (!cls) return nil;
@@ -87,6 +89,11 @@ static void BHSetThreadInsideHiddenUserLookup(BOOL inside) {
     }
 }
 
+static inline double BHConfigClamp(double value, double lo, double hi) {
+    if (!isfinite(value)) return lo;
+    return value < lo ? lo : (value > hi ? hi : value);
+}
+
 @implementation BHPluginConfig
 
 + (instancetype)sharedConfig {
@@ -133,6 +140,24 @@ static void BHSetThreadInsideHiddenUserLookup(BOOL inside) {
         _enableHideTimelineIcon = NO;
         _enableBackgroundBlur   = NO;
         _enableQuickQuote       = NO;
+
+        // 虚拟定位：默认全部关闭 / 安全默认值
+        _enableFakeLocation     = NO;
+        _fakeLocationConfigured = NO;
+        _fakeLatitude           = 0.0;
+        _fakeLongitude          = 0.0;
+        _fakeAltitude           = 35.0;
+        _fakeLocationName       = @"未设置位置";
+        _locationMoveMode       = 0;       // 静止微漂移
+        _wanderRadiusMeters     = 150.0;   // 20 ~ 2000
+        _wanderSpeedMps         = 1.3;     // 0.5 ~ 12.0
+        _warnOnLargeJump        = YES;     // > 15 km 跨距提醒
+        _lastAppliedLat         = 0.0;
+        _lastAppliedLng         = 0.0;
+        _lastAppliedTime        = 0.0;
+        _mapTileMode            = 0;       // Apple MapKit 原生
+        _mapTileProvider        = 0;       // OSM
+        _savedLocations         = [NSMutableArray array];
     }
     return self;
 }
@@ -168,6 +193,24 @@ static void BHSetThreadInsideHiddenUserLookup(BOOL inside) {
     dict[@"enableHideTimelineIcon"] = @(self.enableHideTimelineIcon);
     dict[@"enableBackgroundBlur"]   = @(self.enableBackgroundBlur);
     dict[@"enableQuickQuote"]       = @(self.enableQuickQuote);
+
+    // 虚拟定位
+    dict[@"enableFakeLocation"]     = @(self.enableFakeLocation);
+    dict[@"fakeLocationConfigured"] = @(self.fakeLocationConfigured);
+    dict[@"fakeLatitude"]           = @(isfinite(self.fakeLatitude) ? self.fakeLatitude : 0.0);
+    dict[@"fakeLongitude"]          = @(isfinite(self.fakeLongitude) ? self.fakeLongitude : 0.0);
+    dict[@"fakeAltitude"]           = @(isfinite(self.fakeAltitude) ? self.fakeAltitude : 35.0);
+    dict[@"fakeLocationName"]       = self.fakeLocationName ?: @"未设置位置";
+    dict[@"locationMoveMode"]       = @(self.locationMoveMode);
+    dict[@"wanderRadiusMeters"]     = @(self.wanderRadiusMeters);
+    dict[@"wanderSpeedMps"]         = @(self.wanderSpeedMps);
+    dict[@"warnOnLargeJump"]        = @(self.warnOnLargeJump);
+    dict[@"lastAppliedLat"]         = @(self.lastAppliedLat);
+    dict[@"lastAppliedLng"]         = @(self.lastAppliedLng);
+    dict[@"lastAppliedTime"]        = @(self.lastAppliedTime);
+    dict[@"mapTileMode"]            = @(self.mapTileMode);
+    dict[@"mapTileProvider"]        = @(self.mapTileProvider);
+    dict[@"savedLocations"]         = self.savedLocations ?: @[];
     [[NSUserDefaults standardUserDefaults] setObject:dict forKey:kBHConfigKey];
     [[NSUserDefaults standardUserDefaults] synchronize];
 }
@@ -214,6 +257,76 @@ static void BHSetThreadInsideHiddenUserLookup(BOOL inside) {
     if (dict[@"enableHideTimelineIcon"]) self.enableHideTimelineIcon = [dict[@"enableHideTimelineIcon"] boolValue];
     if (dict[@"enableBackgroundBlur"])   self.enableBackgroundBlur   = [dict[@"enableBackgroundBlur"] boolValue];
     if (dict[@"enableQuickQuote"])       self.enableQuickQuote       = [dict[@"enableQuickQuote"] boolValue];
+
+    // ---------- 虚拟定位（缺失字段保持安全默认值，兼容旧配置） ----------
+    if (dict[@"enableFakeLocation"])     self.enableFakeLocation     = [dict[@"enableFakeLocation"] boolValue];
+    if (dict[@"fakeLocationConfigured"]) self.fakeLocationConfigured = [dict[@"fakeLocationConfigured"] boolValue];
+    if (dict[@"fakeLatitude"])           self.fakeLatitude           = [dict[@"fakeLatitude"] doubleValue];
+    if (dict[@"fakeLongitude"])          self.fakeLongitude          = [dict[@"fakeLongitude"] doubleValue];
+    if (dict[@"fakeAltitude"])           self.fakeAltitude           = [dict[@"fakeAltitude"] doubleValue];
+    if (dict[@"fakeLocationName"])       self.fakeLocationName       = dict[@"fakeLocationName"];
+    if (dict[@"locationMoveMode"])       self.locationMoveMode       = [dict[@"locationMoveMode"] integerValue];
+    if (dict[@"wanderRadiusMeters"])     self.wanderRadiusMeters     = [dict[@"wanderRadiusMeters"] doubleValue];
+    if (dict[@"wanderSpeedMps"])         self.wanderSpeedMps         = [dict[@"wanderSpeedMps"] doubleValue];
+    if (dict[@"warnOnLargeJump"])        self.warnOnLargeJump        = [dict[@"warnOnLargeJump"] boolValue];
+    if (dict[@"lastAppliedLat"])         self.lastAppliedLat         = [dict[@"lastAppliedLat"] doubleValue];
+    if (dict[@"lastAppliedLng"])         self.lastAppliedLng         = [dict[@"lastAppliedLng"] doubleValue];
+    if (dict[@"lastAppliedTime"])        self.lastAppliedTime        = [dict[@"lastAppliedTime"] doubleValue];
+    if (dict[@"mapTileMode"])            self.mapTileMode            = [dict[@"mapTileMode"] integerValue];
+    if (dict[@"mapTileProvider"])        self.mapTileProvider        = [dict[@"mapTileProvider"] integerValue];
+
+    // 数值清洗 / 范围约束
+    self.locationMoveMode = (NSInteger)BHConfigClamp((double)self.locationMoveMode, 0.0, 2.0);
+    self.wanderRadiusMeters = BHConfigClamp(self.wanderRadiusMeters, 20.0, 2000.0);
+    self.wanderSpeedMps = BHConfigClamp(self.wanderSpeedMps, 0.5, 12.0);
+    self.fakeAltitude = isfinite(self.fakeAltitude) ? BHConfigClamp(self.fakeAltitude, -1000.0, 12000.0) : 35.0;
+    self.mapTileMode = (NSInteger)BHConfigClamp((double)self.mapTileMode, 0.0, 1.0);
+    self.mapTileProvider = (NSInteger)BHConfigClamp((double)self.mapTileProvider, 0.0, 1.0);
+    if (![self.fakeLocationName isKindOfClass:[NSString class]] || self.fakeLocationName.length == 0) {
+        self.fakeLocationName = @"未设置位置";
+    }
+    if (!(BHIsValidCoordinate(self.fakeLatitude, self.fakeLongitude))) {
+        self.fakeLatitude = 0.0;
+        self.fakeLongitude = 0.0;
+        self.fakeLocationConfigured = NO;
+    }
+    // 兼容：旧数据中已有非零目标坐标但缺少 configured 标记
+    if (!self.fakeLocationConfigured &&
+        (fabs(self.fakeLatitude) > 1e-9 || fabs(self.fakeLongitude) > 1e-9)) {
+        self.fakeLocationConfigured = YES;
+    }
+    if (!isfinite(self.lastAppliedLat) || !BHIsValidCoordinate(self.lastAppliedLat, self.lastAppliedLng)) {
+        self.lastAppliedLat = 0.0;
+        self.lastAppliedLng = 0.0;
+    }
+    if (!isfinite(self.lastAppliedTime) || self.lastAppliedTime < 0.0) self.lastAppliedTime = 0.0;
+
+    // 收藏夹清洗（仅接受合法坐标的安全字典，最多 50 条）
+    NSMutableArray<NSDictionary *> *cleanSaved = [NSMutableArray array];
+    id rawSaved = dict[@"savedLocations"];
+    if ([rawSaved isKindOfClass:[NSArray class]]) {
+        for (id item in (NSArray *)rawSaved) {
+            if (cleanSaved.count >= kBHLocationMaxSaved) break;
+            if (![item isKindOfClass:[NSDictionary class]]) continue;
+            NSDictionary *d = (NSDictionary *)item;
+            id latObj = d[@"latitude"], lngObj = d[@"longitude"];
+            if (![latObj isKindOfClass:[NSNumber class]] || ![lngObj isKindOfClass:[NSNumber class]]) continue;
+            double lat = [latObj doubleValue], lng = [lngObj doubleValue];
+            if (!BHIsValidCoordinate(lat, lng)) continue;
+            NSString *name = [d[@"name"] isKindOfClass:[NSString class]] ? d[@"name"] : @"未命名地点";
+            double alt = [d[@"altitude"] isKindOfClass:[NSNumber class]] ? [d[@"altitude"] doubleValue] : 35.0;
+            if (!isfinite(alt)) alt = 35.0;
+            NSNumber *addedAt = [d[@"addedAt"] isKindOfClass:[NSNumber class]] ? d[@"addedAt"] : @0;
+            [cleanSaved addObject:@{
+                @"name": name,
+                @"latitude": @(lat),
+                @"longitude": @(lng),
+                @"altitude": @(BHConfigClamp(alt, -1000.0, 12000.0)),
+                @"addedAt": addedAt,
+            }];
+        }
+    }
+    self.savedLocations = cleanSaved;
 
     // 一次性迁移：将现有配置中的「显示消息角标」默认开启，使聊天隐藏时顶部消息总数与角标正常计入密友未读数
     NSString *badgeMigratedKey = @"com.bh.wechat.plugin.badge_default_v6";
@@ -328,6 +441,59 @@ static void BHSetThreadInsideHiddenUserLookup(BOOL inside) {
     if (self.enableSessionBox) {
         BHTriggerMiyouLock(!self.sessionBoxUnlocked, nil);
     }
+}
+
+- (NSInteger)addSavedLocationWithName:(NSString *)name
+                             latitude:(double)latitude
+                            longitude:(double)longitude
+                             altitude:(double)altitude {
+    if (!BHIsValidCoordinate(latitude, longitude)) return 1;
+    if (!self.savedLocations) self.savedLocations = [NSMutableArray array];
+    NSString *cleanName = [name stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (cleanName.length == 0) cleanName = @"未命名地点";
+    if (cleanName.length > 80) cleanName = [cleanName substringToIndex:80];
+    double safeAlt = isfinite(altitude) ? BHConfigClamp(altitude, -1000.0, 12000.0) : 35.0;
+
+    CLLocationCoordinate2D target = CLLocationCoordinate2DMake(latitude, longitude);
+    for (NSDictionary *d in self.savedLocations) {
+        NSNumber *latObj = d[@"latitude"], *lngObj = d[@"longitude"];
+        if (![latObj isKindOfClass:[NSNumber class]] || ![lngObj isKindOfClass:[NSNumber class]]) continue;
+        CLLocationCoordinate2D existing = CLLocationCoordinate2DMake(latObj.doubleValue, lngObj.doubleValue);
+        if (BHDistanceMeters(existing, target) <= 30.0) {
+            return 1; // 附近已有收藏
+        }
+    }
+    if (self.savedLocations.count >= kBHLocationMaxSaved) {
+        return 2; // 已满 50 条
+    }
+    [self.savedLocations addObject:@{
+        @"name": cleanName,
+        @"latitude": @(latitude),
+        @"longitude": @(longitude),
+        @"altitude": @(safeAlt),
+        @"addedAt": @([[NSDate date] timeIntervalSince1970]),
+    }];
+    [self saveConfig];
+    return 0;
+}
+
+- (BOOL)isLocationSavedNearLatitude:(double)latitude longitude:(double)longitude {
+    if (!BHIsValidCoordinate(latitude, longitude)) return NO;
+    CLLocationCoordinate2D target = CLLocationCoordinate2DMake(latitude, longitude);
+    for (NSDictionary *d in self.savedLocations) {
+        NSNumber *latObj = d[@"latitude"], *lngObj = d[@"longitude"];
+        if (![latObj isKindOfClass:[NSNumber class]] || ![lngObj isKindOfClass:[NSNumber class]]) continue;
+        if (BHDistanceMeters(CLLocationCoordinate2DMake(latObj.doubleValue, lngObj.doubleValue), target) <= 30.0) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+- (void)removeSavedLocationAtIndex:(NSUInteger)index {
+    if (index >= self.savedLocations.count) return;
+    [self.savedLocations removeObjectAtIndex:index];
+    [self saveConfig];
 }
 
 @end

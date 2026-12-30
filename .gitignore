@@ -1,5 +1,14 @@
 .DS_Store
 *.o
 *.dSYM
+*.ipa
+*.p12
+*.mobileprovision
+*.pem
+*.key
+raw/
+cert/
+out/
+build/
 backups/
 build/*_backup.dylib

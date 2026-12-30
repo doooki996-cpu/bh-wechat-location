@@ -4,10 +4,12 @@
 #import "BHPluginConfig.h"
 #import "WeChatHeaders.h"
 #import "BHSessionBoxViewController.h"
+#import "BHLocationSettingsViewController.h"
 
 typedef NS_ENUM(NSInteger, BHSettingSectionType) {
     BHSettingSectionCallKit = 0,
     BHSettingSectionPrivacy,      // 密友 (锁定状态下隐形)
+    BHSettingSectionLocation,     // 虚拟定位
     BHSettingSectionMessage,      // 消息增强
     BHSettingSectionTimeline,     // 朋友圈
     BHSettingSectionUI,           // 界面模糊
@@ -94,6 +96,7 @@ typedef NS_ENUM(NSInteger, BHSettingSectionType) {
     if (config.enableSessionBox) [activeTags addObject:@"密友已开启"];
     if (config.enableAntiRevoke) [activeTags addObject:@"防撤回已开启"];
     if (config.enableBackgroundBlur) [activeTags addObject:@"后台模糊已开启"];
+    if (config.enableFakeLocation) [activeTags addObject:@"虚拟定位已开启"];
     if (activeTags.count == 0) [activeTags addObject:@"点击下方开关配置功能"];
 
     UILabel *subLabel = [[UILabel alloc] initWithFrame:CGRectMake(72, 42, card.bounds.size.width - 84, 18)];
@@ -115,7 +118,10 @@ typedef NS_ENUM(NSInteger, BHSettingSectionType) {
     
     // 密友隐私保护配置栏：在助手设置中常驻显示，方便用户随时进入管理
     [self.activeSections addObject:@(BHSettingSectionPrivacy)];
-    
+
+    // 虚拟定位（位于密友设置之后；入口随密友「隐藏插件设置」联动隐身）
+    [self.activeSections addObject:@(BHSettingSectionLocation)];
+
     [self.activeSections addObject:@(BHSettingSectionMessage)];
     [self.activeSections addObject:@(BHSettingSectionTimeline)];
     [self.activeSections addObject:@(BHSettingSectionUI)];
@@ -140,6 +146,7 @@ typedef NS_ENUM(NSInteger, BHSettingSectionType) {
     switch (type) {
         case BHSettingSectionCallKit:   return @"系统通话集成";
         case BHSettingSectionPrivacy:   return @"密友设置";
+        case BHSettingSectionLocation:  return @"虚拟定位";
         case BHSettingSectionMessage:   return @"消息功能增强";
         case BHSettingSectionTimeline:  return @"朋友圈增强";
         case BHSettingSectionUI:        return @"界面隐私保护";
@@ -153,6 +160,8 @@ typedef NS_ENUM(NSInteger, BHSettingSectionType) {
             return @"微信语音与视频来电使用 iOS 原生电话接听界面。";
         case BHSettingSectionPrivacy:
             return @"开启密友后，可在微信首页或添加朋友搜索框输入密码解锁密友模式。若开启「隐藏插件设置」，锁定状态下整个伯虎助手入口将完全隐身。";
+        case BHSettingSectionLocation:
+            return @"全球任意地点虚拟定位：支持地图选点、多语言地址搜索与坐标输入（WGS-84 / GCJ-02 / BD-09）。大陆自动 GCJ-02 纠偏，港澳台及海外零偏移；默认关闭并零开销透传系统定位。";
         case BHSettingSectionMessage:
             return @"包含防撤回、消息转发、语音转发、语音自动转文字以及左右滑动快速引用回复。";
         case BHSettingSectionTimeline:
@@ -167,6 +176,7 @@ typedef NS_ENUM(NSInteger, BHSettingSectionType) {
     switch (type) {
         case BHSettingSectionCallKit:   return 1;
         case BHSettingSectionPrivacy:   return 2;
+        case BHSettingSectionLocation:  return 1;
         case BHSettingSectionMessage:   return 7;
         case BHSettingSectionTimeline:  return 1;
         case BHSettingSectionUI:        return 1;
@@ -220,6 +230,20 @@ typedef NS_ENUM(NSInteger, BHSettingSectionType) {
                 cell.detailTextLabel.text = (fCount + rCount > 0)
                     ? [NSString stringWithFormat:@"%lu 好友 / %lu 群聊", (unsigned long)fCount, (unsigned long)rCount]
                     : @"未选择";
+            }
+            break;
+        }
+        case BHSettingSectionLocation: {
+            cell.textLabel.text = @"虚拟定位";
+            cell.imageView.image = BHStyledIconImage(@"location.fill", [UIColor systemRedColor]);
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+            if (config.enableFakeLocation) {
+                cell.detailTextLabel.text = @"已开启";
+            } else if (config.fakeLocationConfigured) {
+                cell.detailTextLabel.text = config.fakeLocationName.length > 0 ? config.fakeLocationName : @"已设置";
+            } else {
+                cell.detailTextLabel.text = @"未开启";
             }
             break;
         }
@@ -366,6 +390,8 @@ typedef NS_ENUM(NSInteger, BHSettingSectionType) {
         case BHSettingSectionUI:
             config.enableBackgroundBlur = sender.on;
             break;
+        default:
+            break;
     }
     [config saveConfig];
     [self rebuildHeaderCard];
@@ -377,6 +403,9 @@ typedef NS_ENUM(NSInteger, BHSettingSectionType) {
     
     if (type == BHSettingSectionPrivacy && indexPath.row == 1) {
         BHSessionBoxViewController *vc = [[BHSessionBoxViewController alloc] init];
+        [self.navigationController pushViewController:vc animated:YES];
+    } else if (type == BHSettingSectionLocation && indexPath.row == 0) {
+        BHLocationSettingsViewController *vc = [[BHLocationSettingsViewController alloc] init];
         [self.navigationController pushViewController:vc animated:YES];
     }
 }
