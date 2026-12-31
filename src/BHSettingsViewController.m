@@ -30,7 +30,7 @@ typedef NS_ENUM(NSInteger, BHSettingSectionType) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"伯虎助手";
+    self.title = @"大罗助手";
     self.tableView.backgroundColor = [UIColor systemGroupedBackgroundColor];
     self.tableView.rowHeight = 50.0;
     [self rebuildHeaderCard];
@@ -76,7 +76,7 @@ typedef NS_ENUM(NSInteger, BHSettingSectionType) {
     [card addSubview:logoView];
 
     UILabel *titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(72, 16, 110, 22)];
-    titleLabel.text = @"伯虎助手";
+    titleLabel.text = @"大罗助手";
     titleLabel.font = [UIFont systemFontOfSize:18 weight:UIFontWeightBold];
     titleLabel.textColor = [UIColor labelColor];
     [card addSubview:titleLabel];
@@ -159,7 +159,7 @@ typedef NS_ENUM(NSInteger, BHSettingSectionType) {
         case BHSettingSectionCallKit:
             return @"微信语音与视频来电使用 iOS 原生电话接听界面。";
         case BHSettingSectionPrivacy:
-            return @"开启密友后，可在微信首页或添加朋友搜索框输入密码解锁密友模式。若开启「隐藏插件设置」，锁定状态下整个伯虎助手入口将完全隐身。";
+            return @"开启密友后，可在微信首页或添加朋友搜索框输入密码解锁密友模式。若开启「隐藏插件设置」，锁定状态下整个大罗助手入口将完全隐身。";
         case BHSettingSectionLocation:
             return @"全球任意地点虚拟定位：支持地图选点、多语言地址搜索与坐标输入（WGS-84 / GCJ-02 / BD-09）。大陆自动 GCJ-02 纠偏，港澳台及海外零偏移；默认关闭并零开销透传系统定位。";
         case BHSettingSectionMessage:

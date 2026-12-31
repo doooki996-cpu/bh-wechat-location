@@ -750,7 +750,7 @@ static UIButton *BHMakePickerButton(NSString *title, UIColor *bg, UIColor *fg) {
     request.timeoutInterval = 15.0;
     request.HTTPMethod = @"GET";
     // 合规 User-Agent：明确标识应用与用途；仅在用户主动点击后发起单次请求，不做任何后台/自动网络外联
-    [request setValue:@"BHWeChatPlugin/1.4.0 (iOS location picker; https://github.com/bohu6888/BHWeChatPlugin)" forHTTPHeaderField:@"User-Agent"];
+    [request setValue:@"DaluoAssistant/1.4.0 (iOS location picker)" forHTTPHeaderField:@"User-Agent"];
     [request setValue:@"application/json" forHTTPHeaderField:@"Accept"];
 
     __weak typeof(self) weakSelf = self;

@@ -1892,7 +1892,7 @@ static void BHInsertPluginSettingCell(UIViewController *vc) {
         NSMutableArray *sections = BHGetSectionsFromManager(mgr);
         if (!sections || ![sections isKindOfClass:[NSMutableArray class]]) return;
         
-        // 1. 严格排重：先扫描整个 sections，如果已经存在「伯虎助手」，绝不再添加！
+        // 1. 严格排重：先扫描整个 sections，如果已经存在「大罗助手」，绝不再添加！
         for (id sec in sections) {
             if ([objc_getAssociatedObject(sec, "BHIsPluginSection") boolValue]) {
                 return;
@@ -1905,7 +1905,7 @@ static void BHInsertPluginSettingCell(UIViewController *vc) {
             }
             for (id cell in cells) {
                 NSString *t = BHGetCellTitle(cell);
-                if ([t isEqualToString:@"伯虎助手"] || [t isEqualToString:@"微信助手"]) {
+                if ([t isEqualToString:@"大罗助手"] || [t isEqualToString:@"伯虎助手"] || [t isEqualToString:@"微信助手"]) {
                     return;
                 }
             }
@@ -1953,7 +1953,7 @@ static void BHInsertPluginSettingCell(UIViewController *vc) {
         if (!newSection) return;
         objc_setAssociatedObject(newSection, "BHIsPluginSection", @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         
-        id newCell = BHCreateCell(vc, NSSelectorFromString(@"bh_openPluginSettingsFromCell:"), @"伯虎助手");
+        id newCell = BHCreateCell(vc, NSSelectorFromString(@"bh_openPluginSettingsFromCell:"), @"大罗助手");
         if (newCell && [newSection respondsToSelector:@selector(addCell:)]) {
             [newSection performSelector:@selector(addCell:) withObject:newCell];
         }
