@@ -3,6 +3,7 @@
 
 PLUGIN_NAME = BHWeChatPlugin
 SDK_PATH := $(shell xcrun --sdk iphoneos --show-sdk-path)
+MACOS_SDK_PATH := $(shell xcrun --sdk macosx --show-sdk-path)
 CC := $(shell xcrun --sdk iphoneos -f clang)
 HOST_CC := $(shell xcrun --sdk macosx -f clang)
 MIN_IOS_VERSION = 15.0
@@ -49,7 +50,7 @@ LDFLAGS = -arch $(ARCH) \
 
 OUTPUT = build/$(PLUGIN_NAME).dylib
 TEST_BIN = build/BHLocationTests
-TEST_CFLAGS = -fobjc-arc -fmodules -fmodules-cache-path=/tmp/clang-module-cache -Isrc \
+TEST_CFLAGS = -isysroot $(MACOS_SDK_PATH) -fobjc-arc -fmodules -fmodules-cache-path=/tmp/clang-module-cache -Isrc \
               -framework Foundation -framework CoreLocation -framework MapKit -framework QuartzCore
 
 .PHONY: all clean test verify build_dir
@@ -73,9 +74,9 @@ clean:
 test: build_dir
 	$(HOST_CC) $(TEST_CFLAGS) Tests/BHLocationTests.m src/BHCoordTransform.m src/BHLocationEngine.m src/BHCoordMath.c src/BHLocationMotion.c -o $(TEST_BIN)
 	./$(TEST_BIN)
-	$(HOST_CC) -std=c11 -Isrc Tests/BHCoordMathTests.c src/BHCoordMath.c -lm -o build/BHCoordMathTests
+	$(HOST_CC) -isysroot $(MACOS_SDK_PATH) -std=c11 -Isrc Tests/BHCoordMathTests.c src/BHCoordMath.c -lm -o build/BHCoordMathTests
 	./build/BHCoordMathTests
-	$(HOST_CC) -std=c11 -Isrc Tests/BHLocationMotionTests.c src/BHLocationMotion.c src/BHCoordMath.c -lm -o build/BHLocationMotionTests
+	$(HOST_CC) -isysroot $(MACOS_SDK_PATH) -std=c11 -Isrc Tests/BHLocationMotionTests.c src/BHLocationMotion.c src/BHCoordMath.c -lm -o build/BHLocationMotionTests
 	./build/BHLocationMotionTests
 
 # 依赖门禁：必须为 arm64 Mach-O dylib；otool -L 只允许系统库（出现 libsubstrate 或非系统路径直接失败）
