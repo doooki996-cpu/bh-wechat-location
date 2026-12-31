@@ -77,9 +77,11 @@ static UIButton *BHMakePickerButton(NSString *title, UIColor *bg, UIColor *fg) {
 @property (nonatomic, strong) NSURLSessionDataTask *osmTask;
 
 @property (nonatomic, copy) NSString *resolvedName;
-@property (nonatomic, assign) CLLocationCoordinate2D currentCoordinate;
+@property (nonatomic, assign) CLLocationCoordinate2D currentCoordinate; // 统一存储标准 WGS-84
 @property (nonatomic, strong) MKTileOverlay *tileOverlay;
 @property (nonatomic, assign) BOOL didInitialRegion;
+@property (nonatomic, assign) NSUInteger geocodeGeneration;
+@property (nonatomic, assign) BOOL skipNextReverseGeocode;
 @end
 
 @implementation BHMapPickerViewController
@@ -91,11 +93,12 @@ static UIButton *BHMakePickerButton(NSString *title, UIColor *bg, UIColor *fg) {
     self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
 
     // 必须在任何定位活动之前标记：插件内部地图不参与定位 Hook 劫持
+    // 注意：setupBottomCard 必须在 setupSuggestionTable 之前调用（后者约束依赖 self.bottomCard.topAnchor）
     [self setupMap];
     [self setupNavigationItems];
     [self setupSearchBar];
-    [self setupSuggestionTable];
     [self setupBottomCard];
+    [self setupSuggestionTable];
     [self setupAttributionLabel];
 
     self.completer = [[MKLocalSearchCompleter alloc] init];
@@ -332,20 +335,44 @@ static UIButton *BHMakePickerButton(NSString *title, UIColor *bg, UIColor *fg) {
     ]];
 }
 
+#pragma mark - Display <-> Canonical WGS-84 conversion
+
+/// Apple MapKit 原生底图在国内大陆区域使用高德 GCJ-02 坐标系；OSM / Esri 瓦片为全球纯 WGS-84。
+- (BOOL)isMapUsingAppleNativeMainlandGCJ02 {
+    return [BHPluginConfig sharedConfig].mapTileMode == 0;
+}
+
+- (CLLocationCoordinate2D)displayCoordinateFromWGS84:(CLLocationCoordinate2D)wgs {
+    if (!BHIsValidCoordinate(wgs.latitude, wgs.longitude)) return wgs;
+    if ([self isMapUsingAppleNativeMainlandGCJ02] && BHIsInMainlandChina(wgs.latitude, wgs.longitude)) {
+        return BHWGS84ToGCJ02(wgs);
+    }
+    return wgs;
+}
+
+- (CLLocationCoordinate2D)wgs84CoordinateFromDisplay:(CLLocationCoordinate2D)disp {
+    if (!BHIsValidCoordinate(disp.latitude, disp.longitude)) return disp;
+    if ([self isMapUsingAppleNativeMainlandGCJ02] && BHIsInMainlandChina(disp.latitude, disp.longitude)) {
+        return BHGCJ02ToWGS84(disp);
+    }
+    return disp;
+}
+
 #pragma mark - Initial state
 
 - (void)centerMapInitially {
     BHPluginConfig *config = [BHPluginConfig sharedConfig];
-    CLLocationCoordinate2D center;
+    CLLocationCoordinate2D wgsCenter;
     MKCoordinateSpan span;
     if (config.fakeLocationConfigured && BHIsValidCoordinate(config.fakeLatitude, config.fakeLongitude)) {
-        center = CLLocationCoordinate2DMake(config.fakeLatitude, config.fakeLongitude);
+        wgsCenter = CLLocationCoordinate2DMake(config.fakeLatitude, config.fakeLongitude);
         span = MKCoordinateSpanMake(0.012, 0.012);
     } else {
-        center = CLLocationCoordinate2DMake(39.9042, 116.4074);
+        wgsCenter = CLLocationCoordinate2DMake(39.9042, 116.4074);
         span = MKCoordinateSpanMake(18.0, 24.0);
     }
-    [self.mapView setRegion:MKCoordinateRegionMake(center, span) animated:NO];
+    CLLocationCoordinate2D displayCenter = [self displayCoordinateFromWGS84:wgsCenter];
+    [self.mapView setRegion:MKCoordinateRegionMake(displayCenter, span) animated:NO];
     [self updateCoordinateDisplay];
     [self refreshFavoriteButton];
     self.completer.region = [self searchRegion];
@@ -371,8 +398,9 @@ static UIButton *BHMakePickerButton(NSString *title, UIColor *bg, UIColor *fg) {
 }
 
 - (void)updateCoordinateDisplay {
-    CLLocationCoordinate2D c = self.mapView.centerCoordinate;
-    if (!BHIsValidCoordinate(c.latitude, c.longitude)) return;
+    CLLocationCoordinate2D rawCenter = self.mapView.centerCoordinate;
+    if (!BHIsValidCoordinate(rawCenter.latitude, rawCenter.longitude)) return;
+    CLLocationCoordinate2D c = [self wgs84CoordinateFromDisplay:rawCenter];
     self.currentCoordinate = c;
     BOOL mainland = BHIsInMainlandChina(c.latitude, c.longitude);
     self.detailLabel.text = [NSString stringWithFormat:@"WGS-84  %.6f, %.6f\n%@",
@@ -387,18 +415,21 @@ static UIButton *BHMakePickerButton(NSString *title, UIColor *bg, UIColor *fg) {
 }
 
 - (void)performReverseGeocode {
-    CLLocationCoordinate2D coord = self.currentCoordinate;
-    if (!BHIsValidCoordinate(coord.latitude, coord.longitude)) return;
+    CLLocationCoordinate2D requestedCoord = self.currentCoordinate;
+    if (!BHIsValidCoordinate(requestedCoord.latitude, requestedCoord.longitude)) return;
     [self.geocoder cancelGeocode];
-    CLLocation *loc = [[CLLocation alloc] initWithLatitude:coord.latitude longitude:coord.longitude];
+    self.geocodeGeneration++;
+    NSUInteger gen = self.geocodeGeneration;
+    CLLocation *loc = [[CLLocation alloc] initWithLatitude:requestedCoord.latitude longitude:requestedCoord.longitude];
     __weak typeof(self) weakSelf = self;
     [self.geocoder reverseGeocodeLocation:loc preferredLocale:nil completionHandler:^(NSArray<CLPlacemark *> *placemarks, NSError *error) {
         dispatch_async(dispatch_get_main_queue(), ^{
             BHMapPickerViewController *strongSelf = weakSelf;
-            if (!strongSelf) return;
+            if (!strongSelf || strongSelf.geocodeGeneration != gen) return;
             if (error || placemarks.count == 0) return;
+            // 仅比对发起请求时的地图中心与当前中心是否已大幅拖走（不比对 p.location，避免国内 GCJ-02 偏移或郊区地标被误丢弃）
+            if (BHDistanceMeters(requestedCoord, strongSelf.currentCoordinate) > 80.0) return;
             CLPlacemark *p = placemarks.firstObject;
-            if (p.location && BHDistanceMeters(p.location.coordinate, strongSelf.currentCoordinate) > 150.0) return;
             NSString *name = BHLocalizedNameFromPlacemark(p);
             if (name.length > 0) {
                 strongSelf.resolvedName = name;
@@ -417,7 +448,11 @@ static UIButton *BHMakePickerButton(NSString *title, UIColor *bg, UIColor *fg) {
 - (void)mapView:(MKMapView *)mapView regionDidChangeAnimated:(BOOL)animated {
     [self updateCoordinateDisplay];
     [self refreshFavoriteButton];
-    [self scheduleReverseGeocode];
+    if (self.skipNextReverseGeocode) {
+        self.skipNextReverseGeocode = NO;
+    } else {
+        [self scheduleReverseGeocode];
+    }
     self.completer.region = [self searchRegion];
 }
 
@@ -461,24 +496,32 @@ static UIButton *BHMakePickerButton(NSString *title, UIColor *bg, UIColor *fg) {
                                                                    message:@"Apple 原生底图在国内自动走 GCJ-02 管线；OSM / Esri 为全球纯 WGS-84 瓦片。"
                                                             preferredStyle:UIAlertControllerStyleActionSheet];
     __weak typeof(self) weakSelf = self;
-    UIAlertAction *apple = [UIAlertAction actionWithTitle:(config.mapTileMode == 0 ? @"✓ Apple MapKit 原生" : @"Apple MapKit 原生") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        config.mapTileMode = 0;
+    void (^switchTileKeepingPoint)(NSInteger, NSInteger) = ^(NSInteger mode, NSInteger provider) {
+        BHMapPickerViewController *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        // 切换底图前保存当前标准 WGS-84 坐标，切换后按新底图坐标系重新居中，防止视觉大头针漂移 500 m
+        CLLocationCoordinate2D savedWGS = strongSelf.currentCoordinate;
+        config.mapTileMode = mode;
+        config.mapTileProvider = provider;
         [config saveConfig];
-        [weakSelf applyTileMode];
+        [strongSelf applyTileMode];
+        if (BHIsValidCoordinate(savedWGS.latitude, savedWGS.longitude)) {
+            CLLocationCoordinate2D newDisp = [strongSelf displayCoordinateFromWGS84:savedWGS];
+            strongSelf.skipNextReverseGeocode = YES;
+            [strongSelf.mapView setCenterCoordinate:newDisp animated:NO];
+            [strongSelf updateCoordinateDisplay];
+        }
+    };
+    UIAlertAction *apple = [UIAlertAction actionWithTitle:(config.mapTileMode == 0 ? @"✓ Apple MapKit 原生" : @"Apple MapKit 原生") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        switchTileKeepingPoint(0, config.mapTileProvider);
     }];
     NSString *osmTitle = (config.mapTileMode == 1 && config.mapTileProvider == 0) ? @"✓ OSM 标准地图瓦片（纯 WGS-84）" : @"OSM 标准地图瓦片（纯 WGS-84）";
     NSString *esriTitle = (config.mapTileMode == 1 && config.mapTileProvider == 1) ? @"✓ Esri 世界影像（纯 WGS-84）" : @"Esri 世界影像（纯 WGS-84）";
     UIAlertAction *osm = [UIAlertAction actionWithTitle:osmTitle style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        config.mapTileMode = 1;
-        config.mapTileProvider = 0;
-        [config saveConfig];
-        [weakSelf applyTileMode];
+        switchTileKeepingPoint(1, 0);
     }];
     UIAlertAction *esri = [UIAlertAction actionWithTitle:esriTitle style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        config.mapTileMode = 1;
-        config.mapTileProvider = 1;
-        [config saveConfig];
-        [weakSelf applyTileMode];
+        switchTileKeepingPoint(1, 1);
     }];
     UIAlertAction *cancel = [UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil];
     [sheet addAction:apple];
@@ -855,7 +898,10 @@ static UIButton *BHMakePickerButton(NSString *title, UIColor *bg, UIColor *fg) {
     if (self.searchMode == BHMapSearchModeMapItems) {
         if (indexPath.row >= (NSInteger)self.mapItems.count) return;
         MKMapItem *item = self.mapItems[indexPath.row];
-        [self selectCoordinate:item.placemark.coordinate name:item.name];
+        // Apple MKLocalSearch 在中国大陆返回 GCJ-02（高德数据），港澳台与海外为 WGS-84；先归一化为标准 WGS-84
+        CLLocationCoordinate2D raw = item.placemark.coordinate;
+        CLLocationCoordinate2D wgs = BHIsInMainlandChina(raw.latitude, raw.longitude) ? BHGCJ02ToWGS84(raw) : raw;
+        [self selectCoordinate:wgs name:item.name];
         return;
     }
     if (self.searchMode == BHMapSearchModeOSM) {
@@ -872,16 +918,26 @@ static UIButton *BHMakePickerButton(NSString *title, UIColor *bg, UIColor *fg) {
 }
 
 - (void)selectCoordinate:(CLLocationCoordinate2D)coord name:(NSString *)name {
+    // coord 约定为标准 WGS-84
     if (!BHIsValidCoordinate(coord.latitude, coord.longitude)) return;
     [self dismissSearchResults];
+    BOOL hasExplicitName = NO;
     if (name.length > 0) {
         NSString *trimmed = [name stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-        if (trimmed.length > 0) self.resolvedName = trimmed.length > 90 ? [trimmed substringToIndex:90] : trimmed;
+        if (trimmed.length > 0) {
+            self.resolvedName = trimmed.length > 90 ? [trimmed substringToIndex:90] : trimmed;
+            hasExplicitName = YES;
+        }
     }
-    MKCoordinateRegion region = MKCoordinateRegionMake(coord, MKCoordinateSpanMake(0.01, 0.01));
+    self.skipNextReverseGeocode = hasExplicitName;
+    CLLocationCoordinate2D displayCoord = [self displayCoordinateFromWGS84:coord];
+    MKCoordinateRegion region = MKCoordinateRegionMake(displayCoord, MKCoordinateSpanMake(0.01, 0.01));
     [self.mapView setRegion:region animated:YES];
+    self.currentCoordinate = coord;
     [self updateCoordinateDisplay];
-    [self scheduleReverseGeocode];
+    if (!hasExplicitName) {
+        [self scheduleReverseGeocode];
+    }
 }
 
 #pragma mark - Apply / Favorite
@@ -895,11 +951,11 @@ static UIButton *BHMakePickerButton(NSString *title, UIColor *bg, UIColor *fg) {
 
 - (void)applyTapped {
     BHPluginConfig *config = [BHPluginConfig sharedConfig];
-    CLLocationCoordinate2D coord = self.mapView.centerCoordinate;
+    CLLocationCoordinate2D coord = [self wgs84CoordinateFromDisplay:self.mapView.centerCoordinate];
     if (!BHIsValidCoordinate(coord.latitude, coord.longitude)) return;
     NSString *name = self.resolvedName;
-    if (name.length == 0 || [name isEqualToString:@"拖动地图或搜索地点"] || [name isEqualToString:@"拖动地图选择位置"] ||
-        [name isEqualToString:@"拖动地图或搜索地点"] || [name isEqualToString:@"未知地点"]) {
+    if (name.length == 0 || [name isEqualToString:@"拖动地图或搜索地点"] ||
+        [name isEqualToString:@"拖动地图选择位置"] || [name isEqualToString:@"未知地点"]) {
         name = [NSString stringWithFormat:@"%.4f, %.4f", coord.latitude, coord.longitude];
     }
     double altitude = config.fakeAltitude;
@@ -940,7 +996,7 @@ static UIButton *BHMakePickerButton(NSString *title, UIColor *bg, UIColor *fg) {
 }
 
 - (void)favoriteTapped {
-    CLLocationCoordinate2D coord = self.mapView.centerCoordinate;
+    CLLocationCoordinate2D coord = [self wgs84CoordinateFromDisplay:self.mapView.centerCoordinate];
     if (!BHIsValidCoordinate(coord.latitude, coord.longitude)) return;
     BHPluginConfig *config = [BHPluginConfig sharedConfig];
     NSString *name = self.resolvedName.length > 0 ? self.resolvedName : [NSString stringWithFormat:@"%.4f, %.4f", coord.latitude, coord.longitude];

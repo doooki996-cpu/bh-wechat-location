@@ -18,6 +18,8 @@
 typedef struct {
     os_unfair_lock lock;
     BHLocationMotionState motion;
+    BOOL enabledSnapshot;
+    BOOL hasSyncedConfig;
 } BHEngineState;
 
 static BHEngineState gEngine = { .lock = OS_UNFAIR_LOCK_INIT };
@@ -96,15 +98,55 @@ static CLLocation *bh_make_location(const BHLocationMotionSample *s) {
     os_unfair_lock_unlock(&gEngine.lock);
 }
 
+- (void)syncActiveStateFromConfig {
+#if TARGET_OS_IPHONE
+    BHPluginConfig *cfg = [BHPluginConfig sharedConfig];
+    BOOL enabled = cfg.enableFakeLocation && cfg.fakeLocationConfigured &&
+                   BHIsValidCoordinate(cfg.fakeLatitude, cfg.fakeLongitude);
+    os_unfair_lock_lock(&gEngine.lock);
+    gEngine.enabledSnapshot = enabled;
+    gEngine.hasSyncedConfig = YES;
+    os_unfair_lock_unlock(&gEngine.lock);
+#endif
+}
+
+- (BOOL)isSimulationActive {
+    os_unfair_lock_lock(&gEngine.lock);
+    BOOL synced = gEngine.hasSyncedConfig;
+    BOOL active = gEngine.enabledSnapshot;
+    os_unfair_lock_unlock(&gEngine.lock);
+#if TARGET_OS_IPHONE
+    if (!synced) {
+        [self syncActiveStateFromConfig];
+        os_unfair_lock_lock(&gEngine.lock);
+        active = gEngine.enabledSnapshot;
+        os_unfair_lock_unlock(&gEngine.lock);
+    }
+#endif
+    return active;
+}
+
 - (void)resetAnchorToCurrentConfig {
 #if TARGET_OS_IPHONE
     BHPluginConfig *cfg = [BHPluginConfig sharedConfig];
-    [self configureWithLatitude:cfg.fakeLatitude
-                      longitude:cfg.fakeLongitude
-                       altitude:cfg.fakeAltitude
-                           mode:cfg.locationMoveMode
-                   radiusMeters:cfg.wanderRadiusMeters
-                       speedMps:cfg.wanderSpeedMps];
+    BOOL valid = cfg.fakeLocationConfigured && BHIsValidCoordinate(cfg.fakeLatitude, cfg.fakeLongitude);
+    BOOL enabled = cfg.enableFakeLocation && valid;
+    if (valid) {
+        [self configureWithLatitude:cfg.fakeLatitude
+                          longitude:cfg.fakeLongitude
+                           altitude:cfg.fakeAltitude
+                               mode:cfg.locationMoveMode
+                       radiusMeters:cfg.wanderRadiusMeters
+                           speedMps:cfg.wanderSpeedMps];
+    } else {
+        os_unfair_lock_lock(&gEngine.lock);
+        gEngine.motion.configured = false;
+        os_unfair_lock_unlock(&gEngine.lock);
+    }
+    os_unfair_lock_lock(&gEngine.lock);
+    gEngine.enabledSnapshot = enabled;
+    gEngine.hasSyncedConfig = YES;
+    os_unfair_lock_unlock(&gEngine.lock);
 #endif
 }
 

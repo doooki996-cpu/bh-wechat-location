@@ -348,8 +348,13 @@ bool BHLocationMotionAdvance(BHLocationMotionState *st, double now, BHLocationMo
     double alt = st->altitude + 0.4 * sin(elapsed * 0.17 + st->phase1);
     double outCourse = course;
     if (st->mode == BHLocationMotionModeWander) {
-        outCourse = st->lastCourse;
-        if (outCourse < 0.0 || outCourse >= 360.0) outCourse = 0.0;
+        if (speed > 1e-4) {
+            outCourse = st->lastCourse;
+            if (outCourse < 0.0 || outCourse >= 360.0) outCourse = 0.0;
+        } else {
+            // 停顿或首帧静止时与真实 iOS GPS 语义一致：speed=0, course=-1
+            outCourse = -1.0;
+        }
     }
 
     out->valid = true;

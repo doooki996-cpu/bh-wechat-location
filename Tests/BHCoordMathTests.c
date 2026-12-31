@@ -21,15 +21,22 @@ static double dist(BHCoord a, BHCoord b) { return BHMathDistanceMeters(a, b); }
 static void test_mainland_cities(void) {
     printf("\n== 中国大陆城市：判定 + WGS84/GCJ02 往返 < 0.1 m ==\n");
     const struct { const char *name; double lat, lng; } cities[] = {
-        {"Beijing",   39.9042, 116.4074},
-        {"Shanghai",  31.2304, 121.4737},
-        {"Shenzhen",  22.5431, 114.0579},
-        {"Guangzhou", 23.1291, 113.2644},
-        {"Chengdu",   30.5728, 104.0668},
-        {"Lhasa",     29.6520,  91.1721},
-        {"Urumqi",    43.8256,  87.6168},
-        {"Haikou",    20.0440, 110.1999},
-        {"Chongqing", 29.5630, 106.5516},
+        {"Beijing",         39.9042, 116.4074},
+        {"Shanghai",        31.2304, 121.4737},
+        {"Shenzhen",        22.5431, 114.0579},
+        {"Shenzhen Luohu",  22.5320, 114.1135},
+        {"Shenzhen Shekou", 22.4820, 113.9170},
+        {"Zhuhai Gongbei",  22.2280, 113.5520},
+        {"Zhuhai Hengqin",  22.1470, 113.5200},
+        {"Guangzhou",       23.1291, 113.2644},
+        {"Chengdu",         30.5728, 104.0668},
+        {"Lhasa",           29.6520,  91.1721},
+        {"Urumqi",          43.8256,  87.6168},
+        {"Haikou",          20.0440, 110.1999},
+        {"Sanya",           18.2528, 109.5119},
+        {"Weihai",          37.5131, 122.1204},
+        {"Xiamen",          24.4458, 118.0670},
+        {"Chongqing",       29.5630, 106.5516},
     };
     for (size_t i = 0; i < sizeof(cities) / sizeof(cities[0]); i++) {
         BHCoord w = { cities[i].lat, cities[i].lng };
@@ -49,18 +56,21 @@ static void test_mainland_cities(void) {
 static void test_non_mainland(void) {
     printf("\n== 港澳台及海外：判定为 NO，转换零偏移（误差 == 0.0 m） ==\n");
     const struct { const char *name; double lat, lng; } places[] = {
-        {"Hong Kong", 22.3193, 114.1694},
-        {"Macau",     22.1987, 113.5439},
-        {"Taipei",    25.0330, 121.5654},
-        {"Tokyo",     35.6762, 139.6503},
-        {"Seoul",     37.5665, 126.9780},
-        {"Singapore",  1.3521, 103.8198},
-        {"New York",  40.7128, -74.0060},
-        {"London",    51.5074,  -0.1278},
-        {"Paris",     48.8566,   2.3522},
-        {"Sydney",   -33.8688, 151.2093},
-        {"Cape Town",-33.9249,  18.4241},
-        {"Reykjavik", 64.1466, -21.9426},
+        {"Hong Kong",         22.3193, 114.1694},
+        {"Hong Kong Airport", 22.3080, 113.9185},
+        {"Macau",             22.1987, 113.5439},
+        {"Macau Taipa",       22.1566, 113.5594},
+        {"Taipei",            25.0330, 121.5654},
+        {"Kaohsiung",         22.6273, 120.3014},
+        {"Tokyo",             35.6762, 139.6503},
+        {"Seoul",             37.5665, 126.9780},
+        {"Singapore",          1.3521, 103.8198},
+        {"New York",          40.7128, -74.0060},
+        {"London",            51.5074,  -0.1278},
+        {"Paris",             48.8566,   2.3522},
+        {"Sydney",           -33.8688, 151.2093},
+        {"Cape Town",        -33.9249,  18.4241},
+        {"Reykjavik",         64.1466, -21.9426},
     };
     for (size_t i = 0; i < sizeof(places) / sizeof(places[0]); i++) {
         BHCoord w = { places[i].lat, places[i].lng };

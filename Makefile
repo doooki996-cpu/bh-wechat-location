@@ -69,9 +69,9 @@ clean:
 	rm -rf build
 	@echo "Cleaned"
 
-# macOS 本机单测（BHLocationTests.m + 纯 C 坐标核心）
+# macOS 本机单测（BHLocationTests.m + 纯 C 坐标核心 + 纯 C 运动核心）
 test: build_dir
-	$(HOST_CC) $(TEST_CFLAGS) Tests/BHLocationTests.m src/BHCoordTransform.m src/BHLocationEngine.m src/BHCoordMath.c -o $(TEST_BIN)
+	$(HOST_CC) $(TEST_CFLAGS) Tests/BHLocationTests.m src/BHCoordTransform.m src/BHLocationEngine.m src/BHCoordMath.c src/BHLocationMotion.c -o $(TEST_BIN)
 	./$(TEST_BIN)
 	$(HOST_CC) -std=c11 -Isrc Tests/BHCoordMathTests.c src/BHCoordMath.c -lm -o build/BHCoordMathTests
 	./build/BHCoordMathTests

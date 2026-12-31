@@ -4,8 +4,8 @@
 //  1. 绝不 Hook -[CLLocation coordinate]
 //  2. 绝不创建悬浮窗 / 额外 UIWindow
 //  3. 未开启虚拟定位时，所有 Hook 入口即刻透传原 IMP（零行为副作用）
-//  4. 只在本地定义该 selector 的类上 Hook（class_copyMethodList），并全局去重，避免继承链递归
-//  5. _Thread_local 重入守卫 + 插件自身 manager/mapView 白名单直接放行
+//  4. 沿继承链定位真正本地定义该 selector 的类，并以每类独立闭包捕获 origIMP（支持 KVO/子类继承且杜绝 super 递归栈溢出）
+//  5. _Thread_local 重入守卫（带 @try/@finally）+ 插件自身 manager/mapView 白名单直接放行
 //  6. 只 Hook 公开的 CoreLocation / MapKit 类，不碰微信私有定位类
 
 #import "BHLocationHook.h"
@@ -26,16 +26,8 @@
 
 static _Thread_local int BHLocationHookDepth = 0; // 重入守卫（线程局部）
 
-#define kBHMaxHookEntries 256
-typedef struct {
-    Class cls;
-    SEL sel;
-    IMP imp;
-} BHHookEntry;
-
-static BHHookEntry gHookEntries[kBHMaxHookEntries];
-static int gHookCount = 0;
 static os_unfair_lock gHookLock = OS_UNFAIR_LOCK_INIT;
+static NSMutableSet<NSString *> *gInstalledHookKeys = nil;
 
 static os_unfair_lock gSetLock = OS_UNFAIR_LOCK_INIT;
 static NSHashTable *gKnownManagers = nil;        // 调用过 setDelegate:/start* 的 manager
@@ -113,11 +105,9 @@ void BHMarkInternalMapView(id mapView) {
     os_unfair_lock_unlock(&gSetLock);
 }
 
-/// 热开关：每次进入 Hook 读取配置，默认关闭 → 所有入口第一件事直接透传原 IMP。
+/// 线程安全热开关：通过 BHLocationEngine 内部 os_unfair_lock 快照读取，避免后台线程裸读非原子配置。
 static inline BOOL BHLocationSimulationActive(void) {
-    BHPluginConfig *cfg = [BHPluginConfig sharedConfig];
-    return cfg.enableFakeLocation && cfg.fakeLocationConfigured &&
-           BHIsValidCoordinate(cfg.fakeLatitude, cfg.fakeLongitude);
+    return [BHLocationEngine sharedEngine].isSimulationActive;
 }
 
 /// 取当前模拟坐标；若引擎尚未按当前配置初始化（例如 App 冷启动后配置里已开启），惰性按配置重置锚点。
@@ -132,95 +122,99 @@ static inline CLLocation *BHTakeSyntheticLocation(void) {
 }
 
 // ============================================================
-// MARK: - 本地方法查找与 Hook 注册表
+// MARK: - 继承链安全的本地方法查找与独立闭包 Hook
 // ============================================================
 
-static int BHFindHookIndexLocked(Class cls, SEL sel) {
-    for (int i = 0; i < gHookCount; i++) {
-        if (gHookEntries[i].cls == cls && sel_isEqual(gHookEntries[i].sel, sel)) return i;
-    }
-    return -1;
-}
-
-BOOL BHInstallLocalInstanceHook(Class cls, SEL selector, IMP replacement, IMP *outOriginal) {
-    if (!cls || !selector || !replacement) return NO;
-
-    os_unfair_lock_lock(&gHookLock);
-    if (BHFindHookIndexLocked(cls, selector) >= 0) {
-        os_unfair_lock_unlock(&gHookLock);
-        return NO; // 已 Hook 过去重
-    }
-    if (gHookCount >= kBHMaxHookEntries) {
-        os_unfair_lock_unlock(&gHookLock);
-        return NO;
-    }
-
-    // 仅在该类“本地定义”的方法列表里查找：继承链上的方法一律不 Hook（防继承递归）
+static Method BHGetLocalMethodOnClass(Class cls, SEL selector) {
+    if (!cls || !selector) return NULL;
     unsigned int count = 0;
     Method *methods = class_copyMethodList(cls, &count);
-    Method local = NULL;
+    Method found = NULL;
     if (methods) {
         for (unsigned int i = 0; i < count; i++) {
             if (sel_isEqual(method_getName(methods[i]), selector)) {
-                local = methods[i];
+                found = methods[i];
                 break;
             }
         }
         free(methods);
     }
+    return found;
+}
+
+/// 沿继承链向上定位真正本地定义 selector 的类（兼容子类继承与 KVO 动态子类 NSKVONotifying_*）。
+static Class BHFindDefiningClass(Class cls, SEL selector) {
+    for (Class c = cls; c != Nil && c != [NSObject class]; c = class_getSuperclass(c)) {
+        if (BHGetLocalMethodOnClass(c, selector) != NULL) {
+            return c;
+        }
+    }
+    return Nil;
+}
+
+BOOL BHInstallLocalInstanceHook(Class cls, SEL selector, IMP replacement, IMP *outOriginal) {
+    if (!cls || !selector || !replacement) return NO;
+
+    Class targetCls = BHFindDefiningClass(cls, selector);
+    if (!targetCls) return NO;
+
+    NSString *key = [NSString stringWithFormat:@"%p:%s", targetCls, sel_getName(selector)];
+    os_unfair_lock_lock(&gHookLock);
+    if (!gInstalledHookKeys) gInstalledHookKeys = [NSMutableSet set];
+    if ([gInstalledHookKeys containsObject:key]) {
+        os_unfair_lock_unlock(&gHookLock);
+        return NO;
+    }
+    Method local = BHGetLocalMethodOnClass(targetCls, selector);
     if (!local) {
         os_unfair_lock_unlock(&gHookLock);
         return NO;
     }
-
     IMP orig = method_setImplementation(local, replacement);
-    gHookEntries[gHookCount].cls = cls;
-    gHookEntries[gHookCount].sel = selector;
-    gHookEntries[gHookCount].imp = orig;
-    gHookCount++;
+    [gInstalledHookKeys addObject:key];
     os_unfair_lock_unlock(&gHookLock);
 
     if (outOriginal) *outOriginal = orig;
     return YES;
 }
 
-/// 从 cls 沿继承链向上查找已注册的原始 IMP（子类 Hook 的 orig 指向父类 Hook 实现，链式调用自然成立）。
-static IMP BHLookupOriginalIMP(Class cls, SEL sel) {
+/// 为“真正定义 selector 的类”安装独立闭包 Hook：每个类直接捕获自己的 origIMP，
+/// 即便父子类都实现了同一回调且子类调用 [super ...]，也绝不会发生递归栈溢出。
+static BOOL BHInstallDefiningMethodHookWithBlock(Class cls, SEL selector, IMP (^factory)(IMP origIMP)) {
+    if (!cls || !selector || !factory) return NO;
+
+    Class targetCls = BHFindDefiningClass(cls, selector);
+    if (!targetCls) return NO;
+
+    NSString *key = [NSString stringWithFormat:@"%p:%s", targetCls, sel_getName(selector)];
     os_unfair_lock_lock(&gHookLock);
-    IMP result = NULL;
-    for (Class c = cls; c != Nil; c = class_getSuperclass(c)) {
-        int idx = BHFindHookIndexLocked(c, sel);
-        if (idx >= 0) {
-            result = gHookEntries[idx].imp;
-            break;
-        }
+    if (!gInstalledHookKeys) gInstalledHookKeys = [NSMutableSet set];
+    if ([gInstalledHookKeys containsObject:key]) {
+        os_unfair_lock_unlock(&gHookLock);
+        return NO;
     }
+    Method local = BHGetLocalMethodOnClass(targetCls, selector);
+    if (!local) {
+        os_unfair_lock_unlock(&gHookLock);
+        return NO;
+    }
+    IMP orig = method_getImplementation(local);
+    IMP replacement = factory(orig);
+    if (!replacement) {
+        os_unfair_lock_unlock(&gHookLock);
+        return NO;
+    }
+    method_setImplementation(local, replacement);
+    [gInstalledHookKeys addObject:key];
     os_unfair_lock_unlock(&gHookLock);
-    return result;
+    return YES;
 }
 
 // ============================================================
-// MARK: - Delegate 动态 Hook
+// MARK: - Delegate 动态 Hook 与带重入守卫的统一投递
 // ============================================================
 
-static void bh_delegate_didUpdateLocations(id self, SEL _cmd, CLLocationManager *manager, NSArray *locations);
-static void bh_delegate_didUpdateToLocation(id self, SEL _cmd, CLLocationManager *manager, CLLocation *newLocation, CLLocation *oldLocation);
-static void bh_delegate_didFailWithError(id self, SEL _cmd, CLLocationManager *manager, NSError *error);
-
-static void BHInstallDelegateHooksForDelegate(id delegate) {
-    if (!delegate) return;
-    Class cls = object_getClass(delegate);
-    if (!cls) return;
-    // 仅在 delegate 类本地实现了回调时 Hook（去重由注册表保证）
-    BHInstallLocalInstanceHook(cls, @selector(locationManager:didUpdateLocations:),
-                               (IMP)bh_delegate_didUpdateLocations, NULL);
-    BHInstallLocalInstanceHook(cls, @selector(locationManager:didUpdateToLocation:fromLocation:),
-                               (IMP)bh_delegate_didUpdateToLocation, NULL);
-    BHInstallLocalInstanceHook(cls, @selector(locationManager:didFailWithError:),
-                               (IMP)bh_delegate_didFailWithError, NULL);
-}
-
-/// 直接向 delegate 投递模拟坐标（优先新 API，其次已废弃的旧 API）。
+/// 直接向 delegate 投递模拟坐标（优先新 API，其次旧 API）。
 static void BHSendDidUpdateToDelegate(id delegate, CLLocationManager *manager, CLLocation *fake) {
     if (!delegate || !fake) return;
     if ([delegate respondsToSelector:@selector(locationManager:didUpdateLocations:)]) {
@@ -232,68 +226,94 @@ static void BHSendDidUpdateToDelegate(id delegate, CLLocationManager *manager, C
     }
 }
 
+/// 统一投递入口：始终带 BHLocationHookDepth++/@finally 保护，避免触发自身 Hook 二次推进引擎或异常锁死。
+static void BHDeliverSyntheticToDelegate(id delegate, CLLocationManager *manager, CLLocation *fake) {
+    if (!delegate || !fake) return;
+    BHLocationHookDepth++;
+    @try {
+        BHSendDidUpdateToDelegate(delegate, manager, fake);
+    } @finally {
+        BHLocationHookDepth--;
+    }
+}
+
 static BOOL BHErrorIsLocationUnknown(NSError *error) {
     return error && [error.domain isEqualToString:kCLErrorDomain] && error.code == kCLErrorLocationUnknown;
 }
 
-// ---- delegate 回调包装 ----
+static void BHInstallDelegateHooksForDelegate(id delegate) {
+    if (!delegate) return;
+    Class cls = object_getClass(delegate);
+    if (!cls) return;
 
-static void bh_delegate_didUpdateLocations(id self, SEL _cmd, CLLocationManager *manager, NSArray *locations) {
-    IMP orig = BHLookupOriginalIMP(object_getClass(self), _cmd);
-    if (!orig) return;
-    if (!BHLocationSimulationActive() || BHLocationHookDepth > 0 || BHIsInternalLocationManager(manager)) {
-        ((void (*)(id, SEL, CLLocationManager *, NSArray *))orig)(self, _cmd, manager, locations);
-        return;
-    }
-    CLLocation *fake = BHTakeSyntheticLocation();
-    if (!fake) {
-        ((void (*)(id, SEL, CLLocationManager *, NSArray *))orig)(self, _cmd, manager, locations);
-        return;
-    }
-    BHLocationHookDepth++;
-    ((void (*)(id, SEL, CLLocationManager *, NSArray *))orig)(self, _cmd, manager, @[fake]);
-    BHLocationHookDepth--;
-}
+    SEL selModern = @selector(locationManager:didUpdateLocations:);
+    BHInstallDefiningMethodHookWithBlock(cls, selModern, ^IMP(IMP origIMP) {
+        void (*origFn)(id, SEL, CLLocationManager *, NSArray *) = (void (*)(id, SEL, CLLocationManager *, NSArray *))origIMP;
+        return imp_implementationWithBlock(^(id receiver, CLLocationManager *manager, NSArray *locations) {
+            if (!BHLocationSimulationActive() || BHLocationHookDepth > 0 || BHIsInternalLocationManager(manager)) {
+                origFn(receiver, selModern, manager, locations);
+                return;
+            }
+            CLLocation *fake = BHTakeSyntheticLocation();
+            if (!fake) {
+                origFn(receiver, selModern, manager, locations);
+                return;
+            }
+            BHLocationHookDepth++;
+            @try {
+                origFn(receiver, selModern, manager, @[fake]);
+            } @finally {
+                BHLocationHookDepth--;
+            }
+        });
+    });
 
-static void bh_delegate_didUpdateToLocation(id self, SEL _cmd, CLLocationManager *manager,
-                                            CLLocation *newLocation, CLLocation *oldLocation) {
-    IMP orig = BHLookupOriginalIMP(object_getClass(self), _cmd);
-    if (!orig) return;
-    if (!BHLocationSimulationActive() || BHLocationHookDepth > 0 || BHIsInternalLocationManager(manager)) {
-        ((void (*)(id, SEL, CLLocationManager *, CLLocation *, CLLocation *))orig)(self, _cmd, manager, newLocation, oldLocation);
-        return;
-    }
-    CLLocation *fake = BHTakeSyntheticLocation();
-    if (!fake) {
-        ((void (*)(id, SEL, CLLocationManager *, CLLocation *, CLLocation *))orig)(self, _cmd, manager, newLocation, oldLocation);
-        return;
-    }
-    BHLocationHookDepth++;
-    // 不泄露真实 oldLocation
-    ((void (*)(id, SEL, CLLocationManager *, CLLocation *, CLLocation *))orig)(self, _cmd, manager, fake, nil);
-    BHLocationHookDepth--;
-}
+    SEL selLegacy = @selector(locationManager:didUpdateToLocation:fromLocation:);
+    BHInstallDefiningMethodHookWithBlock(cls, selLegacy, ^IMP(IMP origIMP) {
+        void (*origFn)(id, SEL, CLLocationManager *, CLLocation *, CLLocation *) =
+            (void (*)(id, SEL, CLLocationManager *, CLLocation *, CLLocation *))origIMP;
+        return imp_implementationWithBlock(^(id receiver, CLLocationManager *manager, CLLocation *newLocation, CLLocation *oldLocation) {
+            if (!BHLocationSimulationActive() || BHLocationHookDepth > 0 || BHIsInternalLocationManager(manager)) {
+                origFn(receiver, selLegacy, manager, newLocation, oldLocation);
+                return;
+            }
+            CLLocation *fake = BHTakeSyntheticLocation();
+            if (!fake) {
+                origFn(receiver, selLegacy, manager, newLocation, oldLocation);
+                return;
+            }
+            BHLocationHookDepth++;
+            @try {
+                // 不泄露真实 oldLocation
+                origFn(receiver, selLegacy, manager, fake, nil);
+            } @finally {
+                BHLocationHookDepth--;
+            }
+        });
+    });
 
-static void bh_delegate_didFailWithError(id self, SEL _cmd, CLLocationManager *manager, NSError *error) {
-    IMP orig = BHLookupOriginalIMP(object_getClass(self), _cmd);
-    if (!orig) return;
-    if (!BHLocationSimulationActive() || BHLocationHookDepth > 0 || BHIsInternalLocationManager(manager)) {
-        ((void (*)(id, SEL, CLLocationManager *, NSError *))orig)(self, _cmd, manager, error);
-        return;
-    }
-    if (!BHErrorIsLocationUnknown(error)) {
-        ((void (*)(id, SEL, CLLocationManager *, NSError *))orig)(self, _cmd, manager, error);
-        return;
-    }
-    CLLocation *fake = BHTakeSyntheticLocation();
-    if (!fake) {
-        ((void (*)(id, SEL, CLLocationManager *, NSError *))orig)(self, _cmd, manager, error);
-        return;
-    }
-    // 室内定位常见失败：吞掉 kCLErrorLocationUnknown，改为向上层补发模拟坐标
-    BHLocationHookDepth++;
-    BHSendDidUpdateToDelegate(self, manager, fake);
-    BHLocationHookDepth--;
+    SEL selFail = @selector(locationManager:didFailWithError:);
+    BHInstallDefiningMethodHookWithBlock(cls, selFail, ^IMP(IMP origIMP) {
+        void (*origFn)(id, SEL, CLLocationManager *, NSError *) =
+            (void (*)(id, SEL, CLLocationManager *, NSError *))origIMP;
+        return imp_implementationWithBlock(^(id receiver, CLLocationManager *manager, NSError *error) {
+            if (!BHLocationSimulationActive() || BHLocationHookDepth > 0 || BHIsInternalLocationManager(manager)) {
+                origFn(receiver, selFail, manager, error);
+                return;
+            }
+            if (!BHErrorIsLocationUnknown(error)) {
+                origFn(receiver, selFail, manager, error);
+                return;
+            }
+            CLLocation *fake = BHTakeSyntheticLocation();
+            if (!fake) {
+                origFn(receiver, selFail, manager, error);
+                return;
+            }
+            // 室内定位常见失败：吞掉 kCLErrorLocationUnknown，改为向上层补发模拟坐标
+            BHDeliverSyntheticToDelegate(receiver, manager, fake);
+        });
+    });
 }
 
 // ============================================================
@@ -338,11 +358,13 @@ static void bh_startUpdatingLocation(CLLocationManager *self, SEL _cmd) {
     if (!BHLocationSimulationActive()) return;
 
     BHInstallDelegateHooksForDelegate(self.delegate);
+    __weak CLLocationManager *weakMgr = self;
     dispatch_async(dispatch_get_main_queue(), ^{
         BHUpdatePushTimerOnMain();
-        if (!BHLocationSimulationActive() || BHIsInternalLocationManager(self)) return;
+        CLLocationManager *mgr = weakMgr;
+        if (!mgr || !BHLocationSimulationActive() || BHIsInternalLocationManager(mgr)) return;
         CLLocation *fake = BHTakeSyntheticLocation();
-        if (fake) BHSendDidUpdateToDelegate(self.delegate, self, fake);
+        if (fake) BHDeliverSyntheticToDelegate(mgr.delegate, mgr, fake);
     });
 }
 
@@ -369,15 +391,10 @@ static void bh_requestLocation(CLLocationManager *self, SEL _cmd) {
     __weak CLLocationManager *weakMgr = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         CLLocationManager *mgr = weakMgr;
-        if (!mgr) return;
-        if (!BHLocationSimulationActive() || BHIsInternalLocationManager(mgr)) return;
+        if (!mgr || !BHLocationSimulationActive() || BHIsInternalLocationManager(mgr)) return;
         CLLocation *fake = BHTakeSyntheticLocation();
         if (!fake) return;
-        id delegate = mgr.delegate;
-        if (!delegate) return;
-        BHLocationHookDepth++;
-        BHSendDidUpdateToDelegate(delegate, mgr, fake);
-        BHLocationHookDepth--;
+        BHDeliverSyntheticToDelegate(mgr.delegate, mgr, fake);
     });
 }
 
@@ -391,11 +408,13 @@ static void bh_startMonitoringSignificant(CLLocationManager *self, SEL _cmd) {
     if (!BHLocationSimulationActive()) return;
 
     BHInstallDelegateHooksForDelegate(self.delegate);
+    __weak CLLocationManager *weakMgr = self;
     dispatch_async(dispatch_get_main_queue(), ^{
         BHUpdatePushTimerOnMain();
-        if (!BHLocationSimulationActive() || BHIsInternalLocationManager(self)) return;
+        CLLocationManager *mgr = weakMgr;
+        if (!mgr || !BHLocationSimulationActive() || BHIsInternalLocationManager(mgr)) return;
         CLLocation *fake = BHTakeSyntheticLocation();
-        if (fake) BHSendDidUpdateToDelegate(self.delegate, self, fake);
+        if (fake) BHDeliverSyntheticToDelegate(mgr.delegate, mgr, fake);
     });
 }
 
@@ -438,21 +457,11 @@ static CLLocation *bh_userLocation_location(MKUserLocation *self, SEL _cmd) {
 }
 
 // ============================================================
-// MARK: - 主动推送（随机间隔 1.8 ~ 3.5 s，仅前台）
+// MARK: - 主动推送（随机间隔 1.8 ~ 3.5 s，仅前台，同 tick 共享单次样本）
 // ============================================================
 
 static double BHRandomPushInterval(void) {
     return 1.8 + 0.001 * (double)arc4random_uniform(1701); // [1.8, 3.500]
-}
-
-static void BHPushToManagerOnMain(CLLocationManager *manager) {
-    if (!manager) return;
-    if (!BHLocationSimulationActive() || BHIsInternalLocationManager(manager)) return;
-    CLLocation *fake = BHTakeSyntheticLocation();
-    if (!fake) return;
-    id delegate = manager.delegate;
-    if (!delegate) return;
-    BHSendDidUpdateToDelegate(delegate, manager, fake);
 }
 
 static void BHPushAllOnMain(void) {
@@ -465,12 +474,19 @@ static void BHPushAllOnMain(void) {
     [all addObjectsFromArray:BHSetSnapshot(gUpdatingManagers)];
     [all addObjectsFromArray:BHSetSnapshot(gSignificantManagers)];
     if (all.count == 0) return;
+
+    // 每次 tick 仅推进一次状态机，所有活跃 manager 共享同一份一致的位置与速度样本
+    CLLocation *sharedFake = BHTakeSyntheticLocation();
+    if (!sharedFake) return;
+
     NSMutableSet *seen = [NSMutableSet set];
     for (id obj in all) {
         if (![obj isKindOfClass:[CLLocationManager class]]) continue;
         if ([seen containsObject:obj]) continue;
         [seen addObject:obj];
-        BHPushToManagerOnMain((CLLocationManager *)obj);
+        CLLocationManager *mgr = (CLLocationManager *)obj;
+        if (BHIsInternalLocationManager(mgr)) continue;
+        BHDeliverSyntheticToDelegate(mgr.delegate, mgr, sharedFake);
     }
 }
 
@@ -537,6 +553,7 @@ static void BHSetupForegroundObservers(void) {
 // ============================================================
 
 void BHLocationHookNotifyLocationChanged(void) {
+    [[BHLocationEngine sharedEngine] syncActiveStateFromConfig];
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(), ^{ BHLocationHookNotifyLocationChanged(); });
         return;
@@ -558,6 +575,7 @@ void BHLocationHookNotifyLocationChanged(void) {
 void BHInstallLocationHooks(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
+        [[BHLocationEngine sharedEngine] syncActiveStateFromConfig];
         Class clm = objc_getClass("CLLocationManager");
         if (clm) {
             BHInstallLocalInstanceHook(clm, @selector(setDelegate:), (IMP)bh_setDelegate, &orig_setDelegate);

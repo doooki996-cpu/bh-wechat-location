@@ -38,14 +38,21 @@ static double BHNear(CLLocationCoordinate2D a, CLLocationCoordinate2D b) {
 static void testMainlandCities(void) {
     printf("\n== 中国大陆城市：BHIsInMainlandChina == YES 且 WGS84 -> GCJ02 -> WGS84 往返 < 0.1 m ==\n");
     struct { const char *name; double lat, lng; } cities[] = {
-        {"Beijing",   39.9042, 116.4074},
-        {"Shanghai",  31.2304, 121.4737},
-        {"Shenzhen",  22.5431, 114.0579},
-        {"Chengdu",   30.5728, 104.0668},
-        {"Lhasa",     29.6520,  91.1721},
-        {"Guangzhou", 23.1291, 113.2644},
-        {"Urumqi",    43.8256,  87.6168},
-        {"Haikou",    20.0440, 110.1999},
+        {"Beijing",         39.9042, 116.4074},
+        {"Shanghai",        31.2304, 121.4737},
+        {"Shenzhen",        22.5431, 114.0579},
+        {"Shenzhen Luohu",  22.5320, 114.1135},
+        {"Shenzhen Shekou", 22.4820, 113.9170},
+        {"Zhuhai Gongbei",  22.2280, 113.5520},
+        {"Zhuhai Hengqin",  22.1470, 113.5200},
+        {"Chengdu",         30.5728, 104.0668},
+        {"Lhasa",           29.6520,  91.1721},
+        {"Guangzhou",       23.1291, 113.2644},
+        {"Urumqi",          43.8256,  87.6168},
+        {"Haikou",          20.0440, 110.1999},
+        {"Sanya",           18.2528, 109.5119},
+        {"Weihai",          37.5131, 122.1204},
+        {"Xiamen",          24.4458, 118.0670},
     };
     for (size_t i = 0; i < sizeof(cities) / sizeof(cities[0]); i++) {
         CLLocationCoordinate2D w = BHC(cities[i].lat, cities[i].lng);
@@ -294,8 +301,12 @@ static void runEngineMode(NSInteger mode, double radius, double speed, double ma
         if (d > maxDistanceFromTarget) inBounds = NO;
 
         if (mode == 1) {
-            if (loc.course < 0.0 || loc.course >= 360.0) semanticsOk = NO;
             if (loc.speed < 0.0 || loc.speed > speed * 1.4 + 1.0) semanticsOk = NO;
+            if (loc.speed > 1e-4) {
+                if (loc.course < 0.0 || loc.course >= 360.0) semanticsOk = NO;
+            } else {
+                if (loc.course != -1.0) semanticsOk = NO;
+            }
             if (loc.speed > 0.05) moving = YES;
         } else {
             if (loc.speed != 0.0) semanticsOk = NO;

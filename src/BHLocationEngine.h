@@ -29,6 +29,12 @@ typedef NS_ENUM(NSInteger, BHLocationMoveMode) {
 /// iOS：从 BHPluginConfig 读取当前配置并重置锚点（切换目标/模式/半径/速度时调用）。
 - (void)resetAnchorToCurrentConfig;
 
+/// 线程安全地读取当前模拟定位是否处于有效开启状态（内部受 os_unfair_lock 保护）。
+@property (nonatomic, readonly) BOOL isSimulationActive;
+
+/// iOS：同步 BHPluginConfig 的总开关与配置快照到线程安全引擎状态。
+- (void)syncActiveStateFromConfig;
+
 /// 以当前单调时钟 CACurrentMediaTime() 推演并构造 CLLocation。
 - (nullable CLLocation *)currentSyntheticLocation;
 

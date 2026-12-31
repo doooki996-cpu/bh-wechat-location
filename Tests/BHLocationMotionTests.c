@@ -78,8 +78,12 @@ static void run_mode(int mode, double radius, double speed, double maxDistanceFr
         if (d > maxDistanceFromTarget) inBoundsOK = 0;
 
         if (mode == BHLocationMotionModeWander) {
-            if (s.course < 0.0 || s.course >= 360.0) semanticsOK = 0;
             if (s.speed < 0.0 || s.speed > speed * 1.4 + 1.0) semanticsOK = 0;
+            if (s.speed > 1e-4) {
+                if (s.course < 0.0 || s.course >= 360.0) semanticsOK = 0;
+            } else {
+                if (s.course != -1.0) semanticsOK = 0;
+            }
             if (s.speed > 0.05) moving = 1;
         } else {
             if (s.speed != 0.0 || s.course != -1.0) semanticsOK = 0;
